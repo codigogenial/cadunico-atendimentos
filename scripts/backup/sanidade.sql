@@ -78,12 +78,54 @@ select format('authenticated executa função interna %s', p.oid::regprocedure)
   from pg_proc p
   join pg_namespace n on n.oid = p.pronamespace
  where n.nspname = 'public'
-   and p.proname in ('atendimento_gravar_interno', 'handle_new_user', 'handle_user_email_change',
-                     'perfis_protege_campos', 'perfis_normaliza', 'atendimentos_antes_gravar',
-                     'perfis_protege_ultimo_admin', 'atendimentos_minimiza_historico')
+   and (p.proname in ('atendimento_gravar_interno', 'handle_new_user', 'handle_user_email_change',
+                      'perfis_protege_campos', 'perfis_normaliza', 'atendimentos_antes_gravar',
+                      'perfis_protege_ultimo_admin', 'atendimentos_minimiza_historico',
+                      -- v4
+                      'metas_antes_gravar',
+                      -- v5 (internas e de trigger; ausentes num backup anterior à v5 = ignoradas)
+                      '_sql_editor', '_gestao_papel', '_gestao_contexto', '_gestao_exige_aberto',
+                      '_ausencia_min_alterado', '_ausencia_autoriza', '_meta_autoriza', '_meta_gravar',
+                      '_melhoria_visivel', '_meu_nome', '_mudancas_validas',
+                      'v5_antes_gravar', 'v5_antes_gravar_autor', 'historico_sem_truncate',
+                      'tipos_normaliza_marcadores', 'auditoria_gestao_registrar',
+                      'auditoria_gestao_imutavel', 'melhoria_eventos_imutavel')
+        -- qualquer função de trigger do public também não deve ser executável pela API
+        or p.prorettype = 'trigger'::regtype)
    and exists (select 1 from pg_roles where rolname = 'authenticated')
    and has_function_privilege('authenticated', p.oid, 'execute')
  order by 1;
+
+-- 5b. v5: históricos imutáveis e escrita só por RPC (só quando a v5 já estava aplicada no backup).
+insert into _falhas (item)
+select format('trigger ausente: %s em %s', x.tg, x.tb)
+  from (values ('auditoria_gestao_imutavel', 'auditoria_gestao'), ('auditoria_gestao_sem_truncate', 'auditoria_gestao'),
+               ('melhoria_eventos_imutavel', 'melhoria_eventos'), ('melhoria_eventos_sem_truncate', 'melhoria_eventos'),
+               ('metas_auditoria', 'metas'), ('ausencias_auditoria', 'ausencias'), ('feriados_auditoria', 'feriados')) as x(tg, tb)
+ where to_regclass('public.' || x.tb) is not null
+   and to_regclass('public.auditoria_gestao') is not null
+   and not exists (select 1 from pg_trigger t where t.tgrelid = to_regclass('public.' || x.tb) and t.tgname = x.tg and not t.tgisinternal);
+
+insert into _falhas (item)
+select format('authenticated tem %s em %s', pr.priv, c.oid::regclass)
+  from pg_class c
+  join pg_namespace n on n.oid = c.relnamespace
+ cross join (values ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) as pr(priv)
+ where n.nspname = 'public'
+   and c.relname in ('feriados', 'ausencias', 'auditoria_gestao', 'versoes', 'melhorias', 'melhoria_eventos',
+                     'melhoria_leituras', 'versao_leituras', 'registros_operacao')
+   and c.relkind = 'r'
+   and exists (select 1 from pg_roles where rolname = 'authenticated')
+   and has_table_privilege('authenticated', c.oid, pr.priv)
+ order by 1;
+
+insert into _falhas (item)
+select format('authenticated tem %s em public.metas (escrita só por RPC desde a v5)', pr.priv)
+  from (values ('INSERT'), ('UPDATE'), ('DELETE')) as pr(priv)
+ where to_regclass('public.auditoria_gestao') is not null
+   and exists (select 1 from pg_roles where rolname = 'authenticated')
+   and to_regclass('public.metas') is not null
+   and has_table_privilege('authenticated', to_regclass('public.metas'), pr.priv);
 
 -- 6. Triggers em auth/storage e políticas do Storage recriados (auth_storage.sql).
 insert into _falhas (item)

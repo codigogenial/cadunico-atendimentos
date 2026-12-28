@@ -231,7 +231,7 @@ Sem achados em: escalada via `usuario/telefone/avatar_path`, `avatar_path` para 
 ## 8. Versão 5 — preservação de dados: keepalive, backup e restauração (28/12/2026)
 
 Escopo: `.github/workflows/{keepalive,backup,restaurar-teste}.yml`, `scripts/backup/*`, `docs/BACKUP.md`
-(ARQUITETURA 11.0 e 11.7; ADR-010, 011, 012, 014). A revisão adversarial do `v5.sql` é registrada à parte.
+(ARQUITETURA 11.0 e 11.7; ADR-010, 011, 012, 014). A revisão adversarial do `v5.sql` está na seção 9.
 
 ### 8.1 Desenho
 
@@ -289,3 +289,52 @@ porta 6543/conexão direta geram aviso; URL do Supabase fora de `https://<ref>.s
 **Regra para migrations futuras**: objetos em `auth.*`/`storage.*` são capturados automaticamente por `auth_storage.sql`; se uma
 migration criar objeto em **outro** schema gerenciado pelo Supabase (ex.: `cron`, `realtime`), estender
 `scripts/backup/extras_auth_storage.sql` e `sanidade.sql`. Toda função interna nova deve entrar na lista do item 5 da `sanidade.sql`.
+
+---
+
+## 9. Revisão adversarial da migration v5 (`20261228050000_v5.sql`, 28/12/2026)
+
+Método: atacante anônimo e funcionário/coordenador autenticado chamando a API direto (PGlite com papéis `anon`/`authenticated`,
+`auth.uid()` por `request.jwt.claims`, default privileges do Supabase simulados). Cenários: admin, coordenadores de CRAS A e B,
+funcionários, coordenador inativo e o **usuário técnico do keepalive** (inativo, sem CRAS). Suites que passam com a v5 aplicada 2× + seeds:
+`supabase/tests/v5_test.sql`, `supabase/tests/rls_test.sql`, `scripts/backup/teste_sql.mjs` e a suite de segurança (`sec_v5.sql`, ~90 verificações).
+
+| # | Achado | Severidade | Prova | Correção (no `v5.sql` ainda não aplicado) |
+|---|---|---|---|---|
+| 1 | O caminho "SQL Editor" das RPCs de gestão (age como admin, mês encerrado liberado) dependia **só** da ausência de `auth.uid()`/`request.jwt.claims`. Pelo PostgREST é inalcançável (ele sempre grava `request.jwt.claims` na transação, inclusive para anon/service_role; `anon` não tem EXECUTE; `authenticated` exige JWT assinado), mas qualquer contexto futuro com papel `authenticated` sem claims viraria admin | Baixa (defesa em profundidade) | `set role authenticated` + claims vazias: `salvar_feriado` e `salvar_meta` em mês encerrado **aceitos** antes da correção | `_sql_editor()` também exige `current_setting('role')` fora de `anon/authenticated/service_role` (o SET ROLE do PostgREST não muda dentro de `security definer`) e `session_user <> 'authenticator'`. Depois: `42501 Perfil inexistente ou inativo` |
+| 2 | Flags de transação `app.encerrado_ok`, `app.motivo`, `app.melhoria_evento` | Sem achado | O PostgREST só define GUCs `request.*`, `role` e `search_path` (Accept-Profile restrito aos schemas expostos); `set_config` está em `pg_catalog` (não exposto) e nenhuma função exposta executa SQL dinâmico. Mesmo forjando os flags na sessão, `salvar_meta` de coordenador em mês encerrado continua `42501` (`_gestao_contexto` zera os flags no início de toda RPC) e `metas`/`melhoria_eventos`/`auditoria_gestao` não têm grant de escrita | — |
+| 3 | `comentar_melhoria` sem limite: um usuário podia gravar milhares de comentários de 2000 caracteres (poluição da linha do tempo e consumo da cota de 500 MB do plano Free) | Baixa | Nenhuma verificação de volume no código; com a correção, o 51º comentário do dia é recusado | **50 comentários por dia por pessoa** (admin sem limite; trava consultiva por usuário): `P0001 'Limite de 50 comentários por dia atingido.'` |
+| 4 | LGPD: `redigir_melhoria` não alcançava `justificativa_urgencia` e `motivo_prazo` (texto livre do solicitante, visível a todos quando a solicitação entra no roteiro) | Baixa | Dado pessoal nesses campos só sairia pelo SQL Editor | Parâmetros opcionais `p_justificativa_urgencia`, `p_motivo_prazo` (`null` mantém, texto vazio apaga); chamadas de 5 argumentos continuam válidas. **Mudança de contrato** a refletir em ARQUITETURA 11.6 |
+
+Sem achados em: escalada funcionário→coordenador/admin em todas as RPCs; coordenador do CRAS B lendo ou gravando dados do CRAS A
+(ausências, metas por `p_id` alheio, troca de servidor, lote parcial — tudo ou nada —, auditoria, `dias_disponiveis`, `desempenho_metas`,
+`resumo_mensal`, `resumo_mensal_equipe`, `alertas_gestao`); Q3 (coordenador não registra a própria ausência nem a própria meta);
+CID/observação em `saude`; agregados e auditoria sem NIS, código familiar ou nome de família; usuário técnico do keepalive e coordenador
+inativo: zero linhas em todas as tabelas/RPCs de leitura e `42501` nas de escrita; `auditoria_gestao` e `melhoria_eventos` imutáveis até
+para o dono (UPDATE/DELETE/TRUNCATE recusados); ocultar comentário grava `texto = null` e o autor não pode reescrevê-lo; Q5 (pedido recebido
+invisível a colegas e a coordenador de outro CRAS); limite de 10 solicitações/dia; `registros_operacao` sem escrita pela API e leitura só admin;
+nada executável por `anon`; nenhuma função interna ou de trigger executável por `authenticated`; toda `security definer` com `search_path = ''`;
+seed `seed_v5_novidades.sql` sem dado pessoal, URL ou marcação.
+
+`scripts/backup/sanidade.sql` passou a verificar as funções internas da v5 (e qualquer função de trigger do `public`), os triggers de
+imutabilidade/auditoria e a ausência de INSERT/UPDATE/DELETE de `authenticated` nas tabelas novas e em `metas` — só quando a v5 existe
+no backup (backups anteriores à v5 continuam passando).
+
+### 9.1 Riscos residuais (v5)
+
+| Risco | Mitigação / observação |
+|---|---|
+| **Auditoria imutável guarda para sempre** a categoria `saude` das ausências (dado referente à saúde, LGPD art. 11) e as observações de metas/ausências | Sem CID/diagnóstico (bloqueado); leitura só admin e coordenador do CRAS; definir retenção com o encarregado (DPO). Expurgo futuro exige migration com justificativa (o trigger de imutabilidade vale também para o dono) |
+| Filtro de CID é heurístico (`F-32`, `depressão` em categoria `outro` passam) | Orientação na tela; admin corrige pelo SQL Editor; auditoria mostra quem escreveu |
+| **Roteiro (Q5)**: ao entrar em `planejada`, toda a linha do tempo (inclusive perguntas/respostas da fase `recebida`/`aguardando_informacao`) e o nome do solicitante ficam visíveis a todos os perfis ativos | Admin revisa e usa `ocultar_comentario_melhoria`/`redigir_melhoria` **antes** de planejar; aviso fixo no formulário |
+| Texto ocultado/redigido continua nos backups (até 90 dias + cópias mensais) | Backups cifrados; vencem pela retenção |
+| Coordenador pode registrar meta/ausência de **outro coordenador ou do admin lotado no mesmo CRAS** (contrato: "perfis do seu CRAS") | Toda alteração fica em `auditoria_gestao` com autor; revisar se a gestão quiser restringir (migration futura) |
+| Exclusão de usuário em *Authentication → Users* falha se ele tiver ausência, solicitação, comentário ou auditoria (FKs `on delete restrict`) | Intencional (preservação): inativar + *Ban user* |
+| Exportações do roteiro (CSV/Markdown, frontend) carregam títulos digitados por usuários | Usar `web/src/lib/csv.ts` (neutraliza `= + - @`); no Markdown, escapar `< > [ ] ( )`; nunca renderizar como HTML |
+| `service_role` é tratada como **não** admin nas RPCs de gestão (mais restrito que "SQL Editor/service" do contrato) | Intencional: nenhuma chave `service_role` é usada pelo sistema (ADR-012) |
+| Mensagens distintas (`não pode comentar` × `não encontrada`) revelam a existência de um id de solicitação | Ids são UUID aleatórios; sem dado revelado |
+| Janela entre aplicar a v5 e publicar o front v5: salvar meta pelo front v4 falha (`permission denied`) | Sem efeito nos dados; publicar o front logo em seguida |
+
+**Ordem de implantação**: Backup manual verde → v4 (se ainda não) → `20261228050000_v5.sql` → `seed_v5_novidades.sql` → publicar o front v5.
+Depois, *Advisors → Security Advisor* sem alertas e um Restaurar (teste) verde com um backup já contendo a v5.
+
