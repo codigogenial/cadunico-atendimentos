@@ -53,6 +53,14 @@ Nenhum deles pede cartão de crédito nos planos usados aqui.
    - Rode **depois** da init, da segurança, da v2 e da v3. Pode ser rodada mais de uma vez sem problema. Não altera nenhum dado existente.
    - **Se o sistema já está no ar**: rode esta migration **antes** (ou junto) de publicar o site novo. O site antigo continua funcionando normalmente; só a página Gestão do site novo depende dela.
    - Para conferir: em **Table Editor** deve aparecer a tabela `metas` com o selo de RLS ativado, e `supabase/tests/rls_test.sql` deve continuar terminando sem erro.
+9. **Versão 5** (ausências/feriados, relatório mensal, Melhorias e Novidades, registro de backups) — só **depois** de configurar o backup automático (**Parte 4**). Ordem obrigatória:
+   1. **Actions → Backup → Run workflow** e espere o **✓ verde** (Parte 4.3). Sem backup verde, **não** continue.
+   2. Se a v4 ainda não foi aplicada, aplique a v4 (item 8) — e rode o Backup de novo antes do passo seguinte.
+   3. **New query** → todo o conteúdo de `supabase/migrations/20261228050000_v5.sql` → **Run** → `Success`.
+   4. **New query** → todo o conteúdo de `supabase/seed_v5_novidades.sql` → **Run** (notas das versões; pode rodar de novo sem duplicar).
+   5. Publique o site v5 **logo em seguida** (push na `main` ou **Actions → Deploy GitHub Pages → Run workflow**). Entre aplicar a v5 e publicar o site, "salvar meta" no site antigo dá erro de permissão — os dados não são afetados.
+   6. Em **Administração**, confira o quadro "Último backup" (aparece depois do próximo backup).
+   - Regra permanente: migration já aplicada **nunca** é editada nem "rodada de novo com mudanças"; toda mudança vem numa migration nova. **Antes de qualquer migration, rode o Backup.**
 
 ### 1.3 Carregar os CRAS e os tipos de atendimento (seed)
 
@@ -221,41 +229,53 @@ update public.perfis
 
 ## Parte 3: Avisos importantes do plano gratuito
 
-- **Pausa por inatividade**: no plano Free, o Supabase **pausa o projeto depois de 7 dias sem nenhum acesso**. Com o uso diário pelos CRAS isso não acontece. Em férias ou recesso longo, o projeto pode pausar. Para reativar, entre no painel do Supabase e clique em **Restore project**. Os dados não se perdem, mas o sistema fica fora do ar até alguém restaurar.
+- **Pausa por inatividade**: no plano Free, o Supabase **pausa o projeto depois de 7 dias sem nenhum acesso**. O workflow **Keepalive** (Parte 4) acessa o sistema 2 vezes por semana para evitar isso em férias e recessos. Se mesmo assim pausar, entre no painel do Supabase e clique em **Restore project** (os dados não se perdem). Projeto pausado por **mais de 90 dias** não pode mais ser restaurado pelo painel — só pelo backup.
 - **Limites**: 500 MB de banco (dá para muitos anos de atendimentos de texto) e 2 projetos ativos por conta.
-- **Sem backup automático para baixar** no plano Free. Faça o backup você mesmo (Parte 4).
+- **Sem backup automático para baixar** no plano Free. Por isso o repositório tem o workflow **Backup** semanal cifrado (Parte 4).
 
 ---
 
-## Parte 4: Backup (gratuito)
+## Parte 4: Backup automático e "manter acordado" (gratuito)
 
-Faça pelo menos **uma vez por mês**, e sempre antes de mudanças grandes.
+O guia completo, para leigos, está em **[docs/BACKUP.md](BACKUP.md)**. Resumo do que configurar **uma vez**:
 
-### Opção A: planilha (CSV), sem instalar nada
+### 4.1 O que roda sozinho
 
-1. No Supabase, abra **Table Editor**.
-2. Para cada tabela (`atendimentos`, `atendimento_tipos`, `solicitacoes_correcao`, `perfis`, `cras`, `tipos_atendimento`), clique em **Export → Export to CSV**. Dependendo da versão do painel, o botão fica no menu "..." da tabela.
-3. Guarde os arquivos numa pasta protegida. Eles contêm dados pessoais das famílias (veja a LGPD abaixo).
+| Workflow | Quando | O que faz |
+|---|---|---|
+| **Backup** (`.github/workflows/backup.yml`) | domingo 03:23 (Fortaleza) + manual | cópia completa do banco **cifrada (AES-256)**, guardada 90 dias em *Artifacts* |
+| **Keepalive** (`.github/workflows/keepalive.yml`) | segunda e quinta 09:17 | login do usuário técnico → consulta a data → logout (evita a pausa de 7 dias) |
+| **Restaurar (teste)** (`.github/workflows/restaurar-teste.yml`) | dia 1º, 04:41 | restaura o último backup num banco descartável e confere contagens e regras de segurança |
 
-Também dá para exportar pelo SQL Editor: rode `select * from public.atendimentos where data >= '2026-01-01';` e clique em **Export → CSV**.
+### 4.2 Configuração (lista exata)
 
-### Opção B: cópia completa do banco (pg_dump)
+1. **Senha do backup** (48 caracteres, comando PowerShell em BACKUP.md 2.1) guardada em **2 lugares fora do GitHub** (cofre de senhas + envelope lacrado).
+2. **Usuário técnico** no Supabase: **Authentication → Users → Add user → Create new user** (e-mail institucional que não seja de pessoa, senha aleatória forte, **Auto Confirm User**), e **em seguida** no SQL Editor:
+   ```sql
+   update public.perfis set ativo = false, cras_id = null, nome = 'Sistema (keepalive)'
+    where email = '<e-mail técnico>';
+   ```
+3. **GitHub → Settings → Environments → New environment** `backup` → *Deployment branches and tags*: **Selected branches** → regra `main`. Secrets do environment:
+   - `SUPABASE_DB_URL` = Supabase → **Connect** → *Connection String* → *Type* URI → **Session pooler** (porta 5432), com `[YOUR-PASSWORD]` trocado pela senha do banco **codificada para URL** (`[uri]::EscapeDataString('senha')` no PowerShell);
+   - `BACKUP_PASSPHRASE` = a senha do backup.
+4. Environment `keepalive` (mesma restrição à `main`). Secrets: `KEEPALIVE_EMAIL`, `KEEPALIVE_PASSWORD` (do usuário técnico).
+5. `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` (repository secrets da Parte 2.2) são reaproveitados — nada a fazer.
+6. *Settings → Actions → General → Workflow permissions* continua **Read repository contents** (cada workflow pede só o que precisa).
+7. Rode **Actions → Keepalive → Run workflow** e **Actions → Backup → Run workflow**: os dois devem ficar **✓ verdes**. Depois do primeiro backup, rode também **Actions → Restaurar (teste) → Run workflow**.
 
-1. Instale o **Supabase CLI** (<https://supabase.com/docs/guides/cli>) ou o PostgreSQL client (`pg_dump`). Os dois são gratuitos.
-2. No painel, clique em **Connect** (topo da página) e copie a connection string **Session pooler**. Troque `[YOUR-PASSWORD]` pela senha do banco do passo 1.1.
-3. Rode:
+### 4.3 Antes de toda migration
 
-```bash
-# com o Supabase CLI
-supabase db dump --db-url "postgresql://postgres.xxxx:SENHA@aws-0-sa-east-1.pooler.supabase.com:5432/postgres" -f backup_schema.sql
-supabase db dump --db-url "postgresql://..." --data-only -f backup_dados.sql
+**Actions → Backup → Run workflow** (branch `main`) → espere o ✓ verde e confira que apareceu o artifact `backup-AAAA-MM-DD`. Só então rode a migration no SQL Editor.
 
-# ou com pg_dump direto
-pg_dump "postgresql://postgres.xxxx:SENHA@aws-0-sa-east-1.pooler.supabase.com:5432/postgres" \
-  --schema=public --no-owner -f backup_completo.sql
-```
+### 4.4 Todo mês
 
-**Cuidado**: a senha do banco e os arquivos de backup dão acesso total aos dados. Não envie por WhatsApp e não suba para o GitHub.
+Entre os dias 1 e 5: confira que **Restaurar (teste)** ficou verde, baixe o artifact do backup mais recente e guarde o `.zip` (**sem abrir**; ele continua cifrado) num local da Prefeitura com acesso restrito. Mantenha 12 meses. Detalhes, como abrir um backup no Windows (Gpg4win) e como restaurar em emergência: **[docs/BACKUP.md](BACKUP.md)**.
+
+### 4.5 Cópia avulsa em planilha (opcional)
+
+O CSV do Painel ou o **Export → CSV** do Table Editor continuam disponíveis para consultas pontuais, mas **não substituem o backup** (não levam usuários, regras de segurança nem a estrutura). Os arquivos contêm dados pessoais: guarde em pasta restrita e apague depois do uso.
+
+**Cuidado**: a senha do banco, a connection string, a senha do backup e os arquivos abertos dão acesso total aos dados. Não envie por WhatsApp/e-mail e não coloque no repositório.
 
 ---
 

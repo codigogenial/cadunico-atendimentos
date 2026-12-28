@@ -1,0 +1,69 @@
+name: Keepalive
+
+# Evita a pausa do Supabase Free (7 dias sem uso) — ADR-010.
+# Login do usuário técnico (perfil inativo, sem CRAS => nenhum acesso a dados) ->
+# rpc/hoje (devolve só a data) -> logout. Não existe nenhuma RPC para anon.
+# Também reativa os workflows agendados (o GitHub desativa cron em repositório
+# público após 60 dias sem atividade).
+
+on:
+  schedule:
+    - cron: '17 12 * * 1,4' # segunda e quinta, 09:17 em Fortaleza (UTC-3)
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: true
+
+jobs:
+  keepalive:
+    name: Manter o Supabase ativo
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Só leitura do código (para o script versionado); nenhum outro acesso ao GitHub.
+    permissions:
+      contents: read
+    # Environment com "Deployment branches: main".
+    environment: keepalive
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/backup
+
+      - name: Login técnico, rpc/hoje e logout
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          KEEPALIVE_EMAIL: ${{ secrets.KEEPALIVE_EMAIL }}
+          KEEPALIVE_PASSWORD: ${{ secrets.KEEPALIVE_PASSWORD }}
+        run: bash scripts/backup/keepalive.sh
+
+  reativar:
+    name: Manter agendamentos ativos
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Única permissão: ativar workflows (PUT .../actions/workflows/{id}/enable).
+    permissions:
+      actions: write
+    steps:
+      - name: Reativar workflows agendados
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set +x
+          falhou=0
+          for wf in keepalive.yml backup.yml restaurar-teste.yml; do
+            if gh api -X PUT "repos/${REPO}/actions/workflows/${wf}/enable" --silent; then
+              echo "${wf}: ativo"
+            else
+              echo "::warning::Não foi possível reativar ${wf}."
+              falhou=1
+            fi
+          done
+          exit "$falhou"

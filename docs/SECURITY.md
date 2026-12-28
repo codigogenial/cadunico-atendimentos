@@ -98,8 +98,14 @@ além do roteiro `supabase/tests/rls_test.sql`.
 
 - Workflow com `permissions: {}` no topo; `build` só `contents: read`; `deploy` só `pages: write` + `id-token: write`.
 - Actions fixadas por **SHA de commit**; `persist-credentials: false`; `npm ci` (lockfile) + `npm audit --audit-level=high --omit=dev` + testes antes do build.
-- Secrets usados: só `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` (ambos públicos por natureza).
+- Secrets do deploy: só `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` (ambos públicos por natureza).
 - `.github/dependabot.yml` para atualizações de npm e Actions.
+- **Preservação de dados (v5)** — `backup.yml`, `keepalive.yml`, `restaurar-teste.yml` + `scripts/backup/*` (detalhes na seção 8 e em `docs/BACKUP.md`):
+  - `permissions: {}` no topo; por job só `contents: read` (checkout), `actions: read` (baixar artifact no teste de restauração) ou `actions: write` (job isolado, **sem secrets**, que só chama `PUT .../workflows/{id}/enable`); sem gatilho `pull_request`/`pull_request_target`; `if: github.ref == 'refs/heads/main'`; `concurrency`; `timeout-minutes`.
+  - Secrets sensíveis só em **environments restritos à `main`**: `backup` (`SUPABASE_DB_URL`, `BACKUP_PASSPHRASE`) e `keepalive` (`KEEPALIVE_EMAIL`, `KEEPALIVE_PASSWORD`). Nenhuma `service_role` no GitHub (ADR-012).
+  - Actions por SHA: `actions/checkout` v7.0.1, `supabase/setup-cli` v3.2.0 (CLI fixo `2.122.1`), `actions/upload-artifact` v7.0.2. Keepalive só com `curl` + `jq`.
+  - Segredos nunca em log: sem `set -x`; `::add-mask::` para connection string, senha do banco decodificada, passphrase, token e refresh token; senha do GPG por **stdin** (`--passphrase-fd 0`); senha do banco por `PGPASSWORD` (a URL é decomposta em `PG*`); JSON de login montado pelo `jq` a partir de `env`; cabeçalhos `apikey`/`Authorization` via `curl -H @arquivo` (fora do argv). Exceção conhecida: `supabase db dump --db-url` recebe a URL por argv (o CLI não aceita por variável) — runner efêmero e de uso exclusivo, valor mascarado.
+  - Logs só com status, tamanhos, sha256 e **contagens por tabela**; erros do CLI passam por filtro que remove URLs `postgres://` e só as 15 últimas linhas; erros do `psql` na restauração são cortados em 160 caracteres e só linhas `ERROR/psql:` (um erro de COPY poderia citar uma linha de dados).
 
 ---
 
@@ -133,6 +139,18 @@ além do roteiro `supabase/tests/rls_test.sql`.
 - [ ] Um usuário por pessoa; nunca compartilhar login.
 - [ ] Inativar no mesmo dia quem sair da equipe (o acesso cai no próximo clique). Para encerrar também o login, em **Authentication → Users** use *Ban user* ou exclua o usuário de autenticação (só se ele não tiver atendimentos; senão apenas inative).
 - [ ] Revisar a lista de usuários e papéis a cada mês; manter **pelo menos 2 admins** ativos.
+
+### Preservação de dados (v5) — ver `docs/BACKUP.md`
+
+- [ ] Environment `backup` com *Deployment branches*: só `main`; secrets `SUPABASE_DB_URL` (Session pooler, porta 5432, senha URL-encoded) e `BACKUP_PASSPHRASE` (≥ 32 caracteres aleatórios; o guia gera 48 hex).
+- [ ] `BACKUP_PASSPHRASE` guardada **fora do GitHub em 2 lugares** (cofre de senhas institucional + envelope lacrado no cofre da Secretaria).
+- [ ] Environment `keepalive` (só `main`); secrets `KEEPALIVE_EMAIL`, `KEEPALIVE_PASSWORD`; usuário técnico criado no painel com senha aleatória e **imediatamente** `ativo = false`, `cras_id = null` (nunca reativar; nunca dar papel).
+- [ ] Nenhum environment com "Required reviewers" que bloqueie o agendamento; nenhum secret de banco em *repository secrets*.
+- [ ] Rodar Keepalive, Backup e Restaurar (teste) manualmente uma vez e confirmar ✓ verde.
+- [ ] **Backup manual antes de toda migration** (11.0 regra 6).
+- [ ] Mensal: Restaurar (teste) verde + cópia do artifact (cifrado) fora do GitHub; manter 12 meses e apagar as mais antigas.
+- [ ] Semestral: abrir uma cópia no Windows (Gpg4win) para provar que a passphrase guardada está correta; apagar os arquivos abertos.
+- [ ] Anual: trocar a senha do banco (Project Settings → Database → Reset) e atualizar `SUPABASE_DB_URL`.
 
 ---
 
@@ -175,7 +193,7 @@ além do roteiro `supabase/tests/rls_test.sql`.
 | **Spam de solicitações** (pedir, cancelar, pedir de novo) | Sem rate limit por usuário no plano Free | Só 1 pendente por atendimento; tamanhos limitados; tudo fica com autor e data |
 | **Snapshot mantém o estado antigo** | O histórico precisa mostrar o que foi pedido | Visível só a quem podia ver o atendimento; dados pessoais removidos quando o atendimento é excluído. Se o admin reatribuir um atendimento a outro funcionário/CRAS, o solicitante antigo continua vendo o snapshot dos próprios pedidos |
 | **Inativado mantém o login** até o token expirar (mas sem acesso a dados) | Supabase Auth é separado do perfil | Acesso a dados cai no próximo request; usar *Ban user* para encerrar o login |
-| **Limites do plano Free**: pausa após 7 dias sem uso, sem backup baixável automático, logs curtos (~1 dia), e-mail embutido só para testes, sem SLA | Custo zero | Uso diário evita a pausa; backup manual mensal (DEPLOY.md, Parte 4); SMTP gratuito próprio |
+| **Limites do plano Free**: pausa após 7 dias sem uso, sem backup baixável automático, logs curtos (~1 dia), e-mail embutido só para testes, sem SLA | Custo zero | Keepalive 2×/semana; backup semanal cifrado + teste mensal de restauração (seção 8, `docs/BACKUP.md`); SMTP gratuito próprio |
 | **Repositório público** | Pages grátis exige repo público | Nenhum dado, senha ou chave secreta no código |
 | **Sem trilha de auditoria completa** (quem alterou o quê) | Mantido simples | `created_at`/`updated_at`; v2: alterações de não-admin só por solicitação (fica autor, motivo, revisor, resposta e data); edições **diretas** do admin não ficam registradas além do `updated_at` — conceder `admin` a poucas pessoas; logs da API no painel |
 
@@ -207,3 +225,67 @@ Testes adversariais no PGlite (`storage.objects` simulado com RLS, papéis `anon
 | 3 | Ajuste de `inicio_em` (P8) | Informativo | 43200 s com início "no futuro" grava 12 h exatas; 43201 s recusado; `±infinity` recusados | Sem mudança: limite real continua 12 h por registro; sobreposição documentada como risco residual + consulta de auditoria |
 
 Sem achados em: escalada via `usuario/telefone/avatar_path`, `avatar_path` para arquivo alheio, unicidade com maiúsculas, homóglifos no nome de usuário, perfil alheio, path traversal (`..`), outro bucket, inativo/anon no Storage, obrigatórios em trigger/`solicitar_correcao`, rejeição automática de pendentes na exclusão, grants/`search_path` das funções novas ou recriadas, CSP, `dangerouslySetInnerHTML`, leitura do `localStorage`.
+
+---
+
+## 8. Versão 5 — preservação de dados: keepalive, backup e restauração (28/12/2026)
+
+Escopo: `.github/workflows/{keepalive,backup,restaurar-teste}.yml`, `scripts/backup/*`, `docs/BACKUP.md`
+(ARQUITETURA 11.0 e 11.7; ADR-010, 011, 012, 014). A revisão adversarial do `v5.sql` é registrada à parte.
+
+### 8.1 Desenho
+
+- **Backup** (semanal + manual): `supabase db dump` (CLI 2.122.1, procedimento oficial) → `roles.sql`, `schema.sql`,
+  `data.sql` (COPY; inclui `auth.users` e metadados do Storage) + `auth_storage.sql` (gerado, ver 8.2 #2) + `manifest.json`
+  (versão do Postgres, tamanho, contagens por tabela, assinatura de privilégios — **sem dados pessoais**) → `tar.gz` →
+  GPG simétrico **AES-256**, S2K iterado SHA-512 (65 011 712), MDC (pacote CFB+MDC v4, abre em qualquer GnuPG ≥ 2.2 / Gpg4win) →
+  conferência de que o arquivo abre → `sha256` → artifact `backup-AAAA-MM-DD` (só `.tar.gpg` + `.sha256`), 90 dias →
+  `shred` dos arquivos em claro → `registros_operacao` (`ok`/`falha`, só números) **apenas se a tabela existir** (`to_regclass` + `\if`).
+- **Keepalive**: usuário técnico inativo e sem CRAS → `POST /auth/v1/token` → `POST /rest/v1/rpc/hoje` → `POST /auth/v1/logout`.
+  Nenhuma RPC para anon. Job separado, sem secrets, com `actions: write` reativa `keepalive`, `backup` e `restaurar-teste`
+  (e o backup reativa os outros dois — redundância contra a desativação de cron após 60 dias).
+- **Teste de restauração** (mensal + manual): baixa o artifact da última execução verde do Backup na `main`
+  (`gh run download`, `actions: read`), confere `sha256`, decifra **só com a `BACKUP_PASSPHRASE`** (não referencia a connection
+  string), confere manifesto × `data.sql`, sobe Supabase local descartável (Postgres do manifesto) e aplica, numa única
+  transação, `pre_restauracao.sql` → `roles.sql` → `schema.sql` → `replica` → `data.sql` → `auth_storage.sql`; depois
+  `sanidade.sql` (contagens = manifesto; RLS em todas as tabelas de `public`; funções-chave; **anon sem nenhum privilégio**;
+  funções internas não executáveis por `authenticated`; triggers/políticas de auth/storage) e compara a **assinatura de
+  privilégios** de anon/authenticated/PUBLIC com a de produção. Log: só "OK" / "FALHOU: <tabela/objeto e números>".
+
+### 8.2 Achados (provados no PGlite — `scripts/backup/teste_sql.mjs`, 12/12 verificações)
+
+| # | Achado | Severidade | Prova | Correção |
+|---|---|---|---|---|
+| 1 | **Escalada de privilégio após restaurar**: o Supabase tem *default privileges* que dão `GRANT ALL` em tabelas/funções novas do `public` a `anon` e `authenticated`. O `pg_dump` só emite GRANT/REVOKE relativos ao `acldefault`, não revoga o que não existia em produção. Restaurar o `schema.sql` num projeto novo devolveria a **anon** (qualquer pessoa com a chave do site) `EXECUTE` em `atendimento_gravar_interno` e nas funções de trigger, e `INSERT/DELETE` nas tabelas (contidos só pela RLS) | **Alta** (no dia da emergência) | Banco com os default privileges do Supabase + DDL/ACL como o dump emite: `anon executa interna, anon le/grava cras, authenticated executa interna, authenticated grava cras`; com `pre_restauracao.sql` antes: nenhum | `scripts/backup/pre_restauracao.sql` (revoga os default privileges antes do schema; é o procedimento oficial) obrigatório no teste mensal e no passo a passo de emergência; `sanidade.sql` falha se anon tiver qualquer privilégio; **assinatura** dos privilégios de anon/authenticated/PUBLIC (`assinatura_acl.sql`) gravada no manifesto e comparada após restaurar |
+| 2 | **Backup "oficial" perde triggers de `auth.users` e políticas do Storage**: o `db dump` exclui os schemas `auth`/`storage`, então `on_auth_user_created`, `on_auth_user_email_changed` e `avatares_*` não estão no `schema.sql`. Projeto restaurado: usuário novo fica **sem perfil**; bucket sem regras | Média (disponibilidade/segurança pós-restauração) | Gerado `auth_storage.sql` (1 trigger, 2 políticas no modelo); após `drop`, reaplicado 2× (idempotente) recria os objetos com definição idêntica e o trigger volta a criar perfil | `extras_auth_storage.sql` gera, no momento do backup, `drop … if exists` + `create` de todo trigger em `auth.*`/`storage.*` que chama função do `public` e de toda política em `auth.*`/`storage.*` — acompanha migrations futuras sem manutenção manual; contagens no manifesto e conferidas na sanidade |
+| 3 | **Tokens de sessão em backup público**: o dump padrão leva `auth.sessions`, `auth.refresh_tokens`, `auth.flow_state`, `auth.one_time_tokens`, `auth.mfa_amr_claims` e `auth.audit_log_entries` (IPs) | Baixa (cifrado) / LGPD (minimização) | Lista do CLI (`DATA_DUMP_KEPT_SCHEMAS` inclui `auth`) | Excluídas com `-x`; após restaurar todos entram de novo (as senhas/hashes de `auth.users` continuam) |
+| 4 | Manifesto contado no banco ao vivo divergiria do dump se houver uso durante o backup (manual em horário de expediente) → falso alarme no teste | Baixa | — | Contagens tiradas do próprio `data.sql` (linhas de cada bloco `COPY`); a restauração confere manifesto × `data.sql` e banco restaurado × manifesto |
+| 5 | Supabase CLI v3 (reescrita, padrão "latest") muda flags (`--db-url` obsoleto) e escolhe a imagem do `pg_dump` pelo `major_version` do config, não pelo servidor | Informativo | Código-fonte do CLI v3.8.0 | CLI **fixo em 2.122.1** (linha v2 de manutenção, Go, procedimento documentado); projeto temporário com `major_version` = versão do servidor lida antes do dump |
+| 6 | `curl -H "Authorization: Bearer $TOKEN"` e `gpg --passphrase "$X"` exporiam segredos no argv/`ps` | Baixa (runner exclusivo) | — | Cabeçalhos por arquivo (`-H @arq`, 600), corpo do login pelo `jq` a partir de `env`, passphrase por stdin |
+
+Sem achados em: `upload-artifact` sobe só os dois arquivos cifrados (caminhos explícitos, `if-no-files-found: error`);
+arquivo adulterado (1 byte) é recusado pelo GPG (MDC) e pelo `sha256`; senha errada é recusada; `BACKUP_PASSPHRASE`
+< 32 caracteres aborta o backup; connection string com símbolos URL-encoded é decodificada corretamente (`%40`→`@`, `%2F`, `%23`);
+porta 6543/conexão direta geram aviso; URL do Supabase fora de `https://<ref>.supabase.co` é recusada no keepalive;
+`shellcheck` 0.12 e `actionlint` 1.7.12 sem apontamentos.
+
+### 8.3 Riscos residuais (preservação)
+
+| Risco | Mitigação / observação |
+|---|---|
+| **`SUPABASE_DB_URL` dá acesso total** e fica no GitHub | Environment só da `main`, sem gatilho de PR, actions por SHA, job do backup sem `actions:write`; quem tem *write* no repositório pode alterar um workflow na `main` e ler o secret — manter só 1–2 pessoas com escrita, 2FA, ruleset na `main`; rotação anual da senha do banco |
+| Artifacts e logs de repositório público são públicos (qualquer conta GitHub baixa) | AES-256 + passphrase de 192 bits; logs com contagens por tabela (revelam volume de atendimentos/usuários — não são dados pessoais) |
+| **Perda da passphrase = perda de todos os backups** | 2 cópias fora do GitHub; exercício semestral de abrir uma cópia |
+| Retenção de 90 dias no GitHub; perda de até 7 dias de lançamentos entre backups | Cópia mensal manual fora do GitHub (12 meses); backup manual antes de mudanças; Q4 (repositório privado com PAT) segue pendente |
+| Fotos (Storage) fora do backup | Reenvio pelo usuário; `avatar_path` zerado no passo a passo (ADR-012) |
+| Configurações do painel (Auth, Site URL, SMTP, rate limits) fora do backup | Checklist da seção 4 / DEPLOY.md refeito na emergência |
+| Teste de restauração usa a imagem local do CLI; versões de `auth`/`storage` podem diferir do projeto hospedado (coluna nova no `auth.users`) | Falha aparece no teste mensal (e-mail) antes de uma emergência real |
+| Cron do GitHub atrasa/pula; desativação após 60 dias | Horários "quebrados", reativação mútua via API, aviso de backup atrasado (> 8 dias) na Administração (frontend v5) |
+| Usuário técnico do keepalive: se a senha vazar, o atacante obtém só a data; se alguém **ativar** esse perfil, vira login comum | Nunca ativar; revisão mensal de usuários (seção 4) |
+| CLI v2 recebe só correções de segurança | Reavaliar migração para v3 (flags `--remote`, `config.jsonc`) em 2027, validando com o teste de restauração; Dependabot não atualiza a versão do CLI |
+| `supabase db dump --db-url` recebe a URL por argv | Runner efêmero e exclusivo; valor mascarado; o CLI não oferece variável de ambiente para isso |
+| Arquivos abertos no Windows (restauração/exercício) contêm dados pessoais em claro | BACKUP.md: só em computador institucional com senha, apagar com Shift+Delete e esvaziar a Lixeira; nunca enviar por e-mail/WhatsApp |
+
+**Regra para migrations futuras**: objetos em `auth.*`/`storage.*` são capturados automaticamente por `auth_storage.sql`; se uma
+migration criar objeto em **outro** schema gerenciado pelo Supabase (ex.: `cron`, `realtime`), estender
+`scripts/backup/extras_auth_storage.sql` e `sanidade.sql`. Toda função interna nova deve entrar na lista do item 5 da `sanidade.sql`.

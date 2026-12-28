@@ -79,3 +79,7 @@ marca o anterior como "substituído por ADR-NNN". Contrato completo em `ARQUITET
 - Q4 — Backup: **artifact criptografado de 90 dias no GitHub + cópia mensal manual** fora do GitHub (sem repositório privado).
 - Q5 — Melhorias: cada um vê os próprios; os dos outros ficam visíveis a todos (com nome do solicitante) a partir de "Planejada".
 - Repositório: **github.com/codigogenial/cadunico-atendimentos** (público); site em https://codigogenial.github.io/cadunico-atendimentos/.
+- Modo offline (28/12/2026): **aprovado para a v6**. PWA instalável; atendimentos salvos sem conexão ficam em fila local
+  (IndexedDB) e são enviados automaticamente ao reconectar, com as mesmas validações do servidor; fila vinculada ao usuário
+  logado e apagada ao sair (LGPD); relatórios, correções e Gestão continuam exigindo conexão; regras do cronômetro mantidas.
+  Escopo v6 = arquivamento de atendimentos excluídos (Q1) + modo offline.

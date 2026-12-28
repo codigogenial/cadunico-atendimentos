@@ -25,3 +25,9 @@ Thumbs.db
 *.xlsx
 backup*.sql
 *.dump
+
+# Backups locais (nunca versionar)
+backup-*/
+*.tar.gz
+*.tar.gpg
+*.gpg
