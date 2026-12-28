@@ -20,7 +20,10 @@ function paraTexto(valor: unknown): string {
 /** Converte um valor em célula CSV segura (neutraliza fórmula e aplica aspas quando preciso). */
 export function celulaCSV(valor: unknown): string {
   let texto = paraTexto(valor);
-  if (typeof valor === 'string' && INICIO_PERIGOSO.test(texto)) {
+  // Só números/booleanos ficam como estão (ex.: -5). Strings, listas (ex.: marcadores ['=CMD']) e objetos
+  // viram texto livre e podem começar com = + - @: neutralizados.
+  const numerico = typeof valor === 'number' || typeof valor === 'bigint' || typeof valor === 'boolean';
+  if (!numerico && INICIO_PERIGOSO.test(texto)) {
     texto = "'" + texto;
   }
   if (/[";\r\n]/.test(texto) || texto.includes(SEPARADOR_CSV) || /^\s|\s$/.test(texto)) {

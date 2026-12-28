@@ -60,7 +60,77 @@ Nenhum deles pede cartão de crédito nos planos usados aqui.
    4. **New query** → todo o conteúdo de `supabase/seed_v5_novidades.sql` → **Run** (notas das versões; pode rodar de novo sem duplicar).
    5. Publique o site v5 **logo em seguida** (push na `main` ou **Actions → Deploy GitHub Pages → Run workflow**). Entre aplicar a v5 e publicar o site, "salvar meta" no site antigo dá erro de permissão — os dados não são afetados.
    6. Em **Administração**, confira o quadro "Último backup" (aparece depois do próximo backup).
+   - O que a v5 faz no banco: cria `feriados`, `ausencias`, `auditoria_gestao` (histórico imutável), `versoes`, `melhorias`, `melhoria_eventos` (imutável), `melhoria_leituras`, `versao_leituras` e `registros_operacao`; acrescenta `metas.grupo`, `metas.ativo` (excluir meta passa a ser **desativar**) e `tipos_atendimento.marcadores`; troca o índice único das metas por `metas_unica_v5_idx` (cria o novo antes de remover o antigo). Ela **não apaga nem altera** dados existentes: todas as metas atuais ficam ativas e sem grupo. Pode ser rodada mais de uma vez sem erro (o seed também).
+   - Metas, ausências, feriados, melhorias e versões passam a ser gravados **somente pelas funções do sistema** (o site). Mês encerrado: metas fecham no dia 1 do mês seguinte; ausências e feriados, no dia 5. Depois disso só o administrador altera, informando o motivo, e tudo fica na auditoria.
+   - Para conferir (SQL Editor, **New query**):
+     ```sql
+     select count(*) as versoes_publicadas from public.versoes where publicada;            -- 4 (v1 a v4)
+     select count(*) as metas_inativas from public.metas where not ativo;                  -- 0
+     select indexname from pg_indexes where tablename = 'metas' and indexname like 'metas_unica%'; -- só metas_unica_v5_idx
+     select relname from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and not relrowsecurity; -- nenhuma linha
+     ```
+     E `supabase/tests/rls_test.sql` deve continuar terminando sem erro.
    - Regra permanente: migration já aplicada **nunca** é editada nem "rodada de novo com mudanças"; toda mudança vem numa migration nova. **Antes de qualquer migration, rode o Backup.**
+10. **Versão 5.1 (cadastro de usuários pelo app)** — veja a seção **1.2.1** logo abaixo.
+
+### 1.2.1 Versão 5.1 — cadastro de usuários pelo próprio app
+
+Com a v5.1, o administrador cadastra pessoas em **Administração → Usuários → Novo usuário**. O sistema gera uma
+**senha provisória** (mostrada uma única vez) e a pessoa é obrigada a criar a própria senha no primeiro acesso.
+O botão **Gerar nova senha provisória** substitui o "esqueci a senha" por e-mail (que não funciona no plano gratuito
+sem SMTP). São **duas partes**: a migration (banco) e a **Edge Function** `admin-usuarios` (um pequeno programa que roda
+no servidor do Supabase; é ela que usa a chave `service_role`, que **nunca** vai para o site). Edge Functions estão
+incluídas no plano gratuito.
+
+**Ordem obrigatória:**
+
+1. **Actions → Backup → Run workflow** e espere o **✓ verde** (Parte 4.3). Sem backup verde, **não** continue.
+2. **Migration**: SQL Editor → **New query** → copie **todo** o conteúdo de `supabase/migrations/20261228060000_v5_1.sql` → **Run** → `Success`.
+   - Ela só **acrescenta**: a coluna `perfis.trocar_senha` (todos os perfis atuais ficam `false`, nada muda para quem já usa),
+     a função `senha_trocada`, a tabela `auditoria_usuarios` (histórico **imutável** de quem cadastrou quem e de cada senha
+     provisória gerada; só administradores leem; **nunca** guarda senha nem e-mail) e duas funções que só a Edge Function
+     pode executar. Pode ser rodada mais de uma vez sem erro.
+   - Para conferir: **New query** → cole todo o `supabase/tests/v5_1_test.sql` → **Run** → deve terminar sem erro
+     (tudo é desfeito no final). `supabase/tests/rls_test.sql` e `supabase/tests/v5_test.sql` devem continuar sem erro.
+3. **Edge Function pelo painel** (sem instalar nada):
+   1. Menu da esquerda → **Edge Functions** → **Deploy a new function** → **Via Editor**.
+   2. Apague o código de exemplo do arquivo `index.ts`, abra `supabase/functions/admin-usuarios/index.ts` deste
+      repositório, copie **todo** o conteúdo e cole no editor.
+   3. No campo do nome da função (embaixo, à direita), escreva exatamente **`admin-usuarios`** (o site chama por esse nome).
+   4. Clique em **Deploy function** e espere aparecer que a função foi publicada.
+   5. Abra a função → aba **Details** (ou **Settings**) → confirme que **Enforce JWT Verification** / **Verify JWT** está
+      **ligado** (é o padrão). A função também confere o login por conta própria e só aceita administradores ativos.
+      > Se o projeto usa as **novas chaves de assinatura JWT** e o site receber "Invalid JWT" ao chamar a função,
+      > desligar essa opção é seguro: a função valida o token e o perfil de administrador sozinha.
+4. **Segredo `SITE_ORIGINS`**: **Edge Functions → Secrets** (ou **Manage secrets**) → **Add new secret**:
+   - Name: `SITE_ORIGINS`
+   - Value: `https://codigogenial.github.io` (endereço do site, **sem** a parte `/cadunico-atendimentos/` e sem barra no
+     final). Para testar no computador, acrescente separado por vírgula: `https://codigogenial.github.io,http://localhost:5173`.
+   - **Save**. Só essas origens conseguem chamar a função pelo navegador.
+   - **Não** crie `SUPABASE_URL` nem `SUPABASE_SERVICE_ROLE_KEY`: o Supabase já fornece essas duas à função automaticamente.
+     Nunca copie a chave `service_role` para o GitHub, para o site ou para mensagens.
+5. Publique o site v5.1 (push na `main` ou **Actions → Deploy GitHub Pages → Run workflow**) **depois** dos passos 2 a 4.
+6. Teste: entre como administrador → **Administração → Usuários → Novo usuário** → cadastre uma pessoa de teste →
+   anote a senha provisória → saia → entre com o e-mail dela e a senha provisória → o site deve exigir
+   **"Defina sua nova senha"**. Depois inative o usuário de teste (não exclua: usuários cadastrados pelo app ficam na
+   auditoria e por isso **não podem ser excluídos** em Authentication → Users; inativar é o procedimento correto).
+
+**Alternativa via Supabase CLI** (para quem já usa o CLI; mesmo resultado):
+
+```bash
+supabase login
+supabase link --project-ref SEU_PROJECT_REF
+supabase db push                                               # aplica a migration 20261228060000_v5_1.sql
+supabase secrets set SITE_ORIGINS=https://codigogenial.github.io
+supabase functions deploy admin-usuarios                       # verify JWT fica ligado por padrão
+```
+
+**Se algo der errado:** se o site mostrar "O cadastro pelo aplicativo ainda não foi ativado", confira os passos 3 e 4
+(com `SITE_ORIGINS` ausente ou errado o navegador bloqueia a resposta, e as mensagens abaixo só aparecem nos **Logs**
+da função). Nos Logs/respostas: "Função não configurada: defina o segredo SITE_ORIGINS." indica o passo 4;
+"Origem não permitida." indica que o endereço do site não está em `SITE_ORIGINS` (confira `https://` e a ausência de barra
+final); os registros da função ficam em **Edge Functions → admin-usuarios → Logs** e **nunca** contêm senha, e-mail ou token.
+Os cadastros pelo painel (**Authentication → Users → Add user**, item 1.7) continuam funcionando normalmente.
 
 ### 1.3 Carregar os CRAS e os tipos de atendimento (seed)
 
@@ -124,6 +194,8 @@ Você tem duas opções:
 3. Clique em **Create user**.
 4. O sistema cria sozinho o perfil desse usuário com papel `funcionario`, **sem CRAS**. Enquanto não tiver CRAS, o usuário entra mas vê "aguardando liberação" e não consegue registrar atendimentos.
 5. Repita para cada funcionário.
+
+> A partir da v5.1 (seção 1.2.1) o administrador também pode cadastrar pelo próprio site, em **Administração → Usuários → Novo usuário**.
 
 > O nome de exibição começa igual à parte do e-mail antes do `@`. O admin pode corrigir o nome e definir o CRAS e o papel na tela **Administração → Usuários**.
 

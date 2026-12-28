@@ -83,3 +83,6 @@ marca o anterior como "substituído por ADR-NNN". Contrato completo em `ARQUITET
   (IndexedDB) e são enviados automaticamente ao reconectar, com as mesmas validações do servidor; fila vinculada ao usuário
   logado e apagada ao sair (LGPD); relatórios, correções e Gestão continuam exigindo conexão; regras do cronômetro mantidas.
   Escopo v6 = arquivamento de atendimentos excluídos (Q1) + modo offline.
+- Cadastro de usuários pelo app (28/12/2026): **aprovado como v5.1** via Edge Function `admin-usuarios` (service_role só no
+  servidor do Supabase), senha provisória exibida uma vez, troca obrigatória no primeiro acesso, redefinição pelo admin
+  (substitui o "esqueci a senha" por e-mail, que não funciona no plano Free sem SMTP).

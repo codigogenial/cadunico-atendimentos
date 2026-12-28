@@ -28,7 +28,9 @@ export default function RelatorioGestao() {
         diario: dados.diario,
         horario: dados.horario,
         porTipo: dados.porTipo,
-        metas: dados.metas,
+        metasServidor: dados.metasServidor,
+        dias: dados.dias,
+        comTempo: dados.comTempo,
         perfis,
         tipos,
         inicio: filtro.inicio,
@@ -37,7 +39,7 @@ export default function RelatorioGestao() {
         funcionario: filtro.funcionario,
         hoje,
       }),
-    [dados.diario, dados.horario, dados.porTipo, dados.metas, perfis, tipos, filtro, hoje],
+    [dados.diario, dados.horario, dados.porTipo, dados.metasServidor, dados.dias, dados.comTempo, perfis, tipos, filtro, hoje],
   );
 
   const nomeCras = filtro.cras ? crasLista.find((c) => c.id === filtro.cras)?.nome ?? 'CRAS' : 'Todos os CRAS';
@@ -66,7 +68,7 @@ export default function RelatorioGestao() {
       {erroFiltro && <Mensagem msg={{ tipo: 'erro', texto: erroFiltro }} />}
       {dados.erro && <Mensagem msg={{ tipo: 'erro', texto: dados.erro }} />}
       {dados.carregando && !dados.carregado && <Carregando texto="Montando relatório…" />}
-      {dados.carregado && <PainelDesempenho visao={visao} mostrarCras={admin && !filtro.cras} />}
+      {dados.carregado && <PainelDesempenho visao={visao} mostrarCras={admin && !filtro.cras} impressao />}
 
       <footer className="relatorio-rodape">
         Documento com dados pessoais de servidores — uso interno (LGPD). Desenvolvido por Código Genial.

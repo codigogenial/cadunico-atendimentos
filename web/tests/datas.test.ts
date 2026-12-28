@@ -52,11 +52,21 @@ describe('datas', () => {
   it('formatarData converte AAAA-MM-DD para DD/MM/AAAA sem mexer no fuso', () => {
     expect(formatarData('2026-12-28')).toBe('28/12/2026');
     expect(formatarData('2026-01-01')).toBe('01/01/2026'); // não vira 31/12 por causa de UTC
-    expect(formatarData('2026-12-28T23:59:00Z')).toBe('28/12/2026');
     expect(formatarData('')).toBe('');
     expect(formatarData(null)).toBe('');
     expect(formatarData(undefined)).toBe('');
     expect(formatarData('28/12/2026')).toBe('28/12/2026'); // formato desconhecido: devolve como veio
+  });
+
+  it('formatarData de timestamp (created_at, entregue_em, publicada_em) usa a data LOCAL, não a de UTC (regressão v5)', () => {
+    // 28/12 às 22:30 no fuso local: em Fortaleza o Supabase devolve '2026-12-29T01:30:00+00:00'.
+    const noite = new Date(2026, 11, 28, 22, 30);
+    expect(formatarData(noite.toISOString())).toBe('28/12/2026');
+    expect(formatarData(noite.toISOString().replace('Z', '+00:00'))).toBe('28/12/2026');
+    expect(formatarData('2026-12-29T01:30:00+00:00')).toBe('28/12/2026'); // TZ do teste = America/Fortaleza
+    expect(formatarData('2026-12-28T23:59:00Z')).toBe('28/12/2026');
+    const madrugada = new Date(2026, 0, 1, 0, 15);
+    expect(formatarData(madrugada.toISOString())).toBe('01/01/2026');
   });
 
   it('formatarDataHora mostra data/hora local em pt-BR', () => {

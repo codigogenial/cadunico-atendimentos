@@ -879,6 +879,157 @@ input[aria-invalid='true'], textarea[aria-invalid='true'], .com-erro { border-co
 .relatorio-rodape { margin-top: 1.5rem; padding-top: 0.6rem; border-top: 1px solid var(--borda); font-size: 0.8rem; color: var(--texto-suave); text-align: center; }
 .relatorio .grafico-alternar { display: none; }
 
+/* =============================================================================
+   v5 — Gestão justa, Relatório Mensal, Melhorias e Novidades.
+   Gráficos: nenhuma cor de série nova. Série 1 revalidada (validate_palette.js):
+   #257de0 claro / #338ced escuro (superfície #121d3f) — ALL PASS; rampas do mapa de
+   calor (5 classes) — ALL PASS. Feriado = faixa neutra de anotação (não é série):
+   #e9edf4 / #1d2a55; linha da série sobre a faixa 3.5:1 / 4.0:1. O feriado também
+   aparece na dica e na coluna "Observação" da tabela (nunca só pela cor).
+   ============================================================================= */
+:root,
+:root[data-tema='claro'] { --g-faixa: #e9edf4; }
+:root[data-tema='escuro'] { --g-faixa: #1d2a55; }
+.g-faixa { fill: var(--g-faixa); stroke: none; }
+
+/* Status novos (ícone + texto) */
+.status-no_ritmo .status-fundo { fill: var(--g-status-bom); }
+.status-sem_dias { color: var(--texto-suave); font-weight: 500; }
+.percentual-barra.status-no_ritmo, .medidor-barra.status-no_ritmo { background: var(--g-status-bom); }
+.percentual-barra.status-sem_dias, .medidor-barra.status-sem_dias { background: var(--g-outros); }
+
+.acoes-titulo { margin: 0; }
+.celula-detalhe { display: block; font-size: 0.78rem; color: var(--texto-suave); font-weight: 400; }
+.campo-check { display: flex; align-items: flex-start; gap: 0.5rem; margin-bottom: 0.75rem; }
+.campo-check input { margin-top: 0.25rem; width: 1.1rem; height: 1.1rem; flex: none; }
+.campo-check label { font-weight: 500; }
+.filtros .campo-check { align-self: center; margin-bottom: 0.9rem; }
+
+/* Avisos */
+.aviso-lgpd, .aviso-encerrado, .aviso-alerta {
+  padding: 0.65rem 0.9rem; border-radius: var(--raio); margin: 0.5rem 0 1rem;
+  background: var(--aviso-suave); color: var(--aviso-texto); border-left: 5px solid var(--aviso-borda);
+}
+.aviso-lgpd p, .aviso-alerta { margin-top: 0; }
+.aviso-lgpd p { margin: 0 0 0.5rem; }
+.aviso-lgpd .campo-check { margin-bottom: 0; }
+.aviso-encerrado label { color: var(--aviso-texto); }
+.aviso-novidades {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem;
+  padding: 0.65rem 1rem; margin-bottom: 1rem; border-radius: var(--raio);
+  background: var(--primaria-suave); color: var(--texto); border-left: 5px solid var(--primaria);
+}
+.aviso-novidades p { margin: 0; }
+.aviso-novidades-acoes { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.confirmar-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; white-space: normal; margin: 0.4rem 0; }
+.confirmar-inline label { font-size: 0.85rem; font-weight: 600; }
+.confirmar-inline input { min-width: 12rem; }
+.status-backup { margin: 0 0 1rem; }
+.status-backup p { margin: 0 0 0.4rem; }
+
+/* "Precisa de atenção" */
+.alertas { border: 1px solid var(--borda); border-radius: 14px; padding: 0.75rem 1rem; margin: 0 0 1rem; background: var(--superficie); }
+.alertas h3 { margin: 0 0 0.5rem; }
+.alertas-vazio { margin: 0; color: var(--sucesso-texto); font-weight: 600; }
+.alertas-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.alerta-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0.6rem; padding: 0.45rem 0; border-top: 1px solid var(--borda); }
+.alerta-item:first-child { border-top: 0; }
+.alerta-icone { flex: none; }
+.alerta-fundo { fill: var(--g-status-risco); stroke: none; }
+.alerta-traco { fill: none; stroke: #0b0b0b; stroke-width: 1.8; stroke-linecap: round; }
+.alerta-contorno { fill: none; stroke: var(--texto); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.alerta-textos { display: flex; flex-direction: column; min-width: 0; }
+.alerta-tipo { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--texto-suave); font-weight: 600; }
+.alerta-titulo { font-weight: 700; }
+.alerta-texto { font-size: 0.875rem; color: var(--texto-suave); }
+.alerta-acao { white-space: nowrap; }
+@media (max-width: 760px) {
+  .alerta-item { grid-template-columns: auto minmax(0, 1fr); }
+  .alerta-acao { grid-column: 2; }
+}
+
+/* Histórico (auditoria) */
+.historico { border: 1px solid var(--borda-campo); border-radius: var(--raio); padding: 0.75rem 1rem; margin: 0.75rem 0; }
+.historico-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
+.historico-item { border-left: 3px solid var(--borda-campo); padding-left: 0.75rem; }
+.historico-cabecalho { margin: 0; }
+.historico-mudancas { margin: 0.25rem 0 0; padding-left: 1.1rem; font-size: 0.9rem; }
+.historico-motivo { margin: 0.25rem 0 0; font-size: 0.9rem; font-style: italic; }
+
+/* Relatório Mensal (G-E4) */
+.rm-secao { margin: 0 0 1rem; break-inside: avoid; }
+.rm-secao h3 { margin: 0 0 0.4rem; }
+.rm-quadro { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 0.5rem; margin: 0 0 0.4rem; }
+.rm-quadro div { border: 1px solid var(--borda); border-radius: 10px; padding: 0.5rem 0.7rem; }
+.rm-quadro dt { font-size: 0.78rem; color: var(--texto-suave); }
+.rm-quadro dd { margin: 0; font-size: 1.35rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rm-quadro-pequeno dd { font-size: 1.1rem; }
+.rm-duas-colunas { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 1rem; }
+.rm-grupo th, .rm-grupo td { font-weight: 700; background: var(--superficie-2); }
+.rm-tipo th { padding-left: 1.5rem !important; font-weight: 400; }
+.rm-observacoes { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.rm-rodape p { margin: 0 0 0.3rem; }
+.rm-assinaturas { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; margin-top: 2.5rem; }
+.rm-assinaturas div { text-align: center; }
+.rm-linha { display: block; border-top: 1px solid var(--texto); margin-bottom: 0.3rem; }
+
+/* Melhorias */
+.texto-livre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 0.75rem; }
+.lista-melhorias, .lista-novidades { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.melhoria-item { border: 1px solid var(--borda); border-radius: var(--raio); padding: 0.6rem 0.8rem; background: var(--superficie); }
+.melhoria-item-topo { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem; flex-wrap: wrap; }
+.melhoria-titulo { font-weight: 700; overflow-wrap: anywhere; }
+.melhoria-numero { color: var(--texto-suave); font-variant-numeric: tabular-nums; }
+.melhoria-meta { margin: 0.25rem 0 0; }
+.badge-estado { white-space: nowrap; }
+.badge-estado-recebida, .badge-estado-aguardando_informacao { background: var(--aviso-suave); color: var(--aviso-texto); border-color: var(--aviso-borda); }
+.badge-estado-em_analise, .badge-estado-planejada, .badge-estado-em_desenvolvimento, .badge-estado-em_testes {
+  background: var(--primaria-suave); color: var(--primaria); border-color: var(--primaria);
+}
+.badge-estado-entregue { background: var(--sucesso-suave); color: var(--sucesso-texto); border-color: var(--sucesso); }
+.badge-estado-recusada, .badge-estado-duplicada { background: var(--neutro-suave); color: var(--neutro-texto); border-color: var(--borda-campo); }
+.roteiro { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 1rem; align-items: start; }
+.roteiro-coluna { border: 1px solid var(--borda); border-radius: 14px; padding: 0.75rem; background: var(--superficie-2); min-width: 0; }
+.roteiro-coluna h3 { margin: 0 0 0.5rem; font-size: 1rem; }
+.roteiro-grupo h4 { margin: 0.5rem 0 0.35rem; font-size: 0.9rem; color: var(--primaria-forte); }
+.melhoria-dados { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 0.4rem 1rem; margin: 0.75rem 0 1rem; }
+.melhoria-dados dt { font-size: 0.78rem; color: var(--texto-suave); }
+.melhoria-dados dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.linha-do-tempo { margin-top: 1.25rem; }
+.eventos { list-style: none; margin: 0; padding: 0; border-left: 2px solid var(--borda-campo); }
+.evento { position: relative; padding: 0 0 0.9rem 1rem; }
+.evento::before { content: ''; position: absolute; left: -6px; top: 0.4rem; width: 10px; height: 10px; border-radius: 50%; background: var(--borda-campo); }
+.evento-estado::before { background: var(--primaria); }
+.evento-cabecalho { margin: 0 0 0.25rem; }
+.evento-oculto { font-style: italic; margin: 0; }
+.acoes-evento { margin: 0.25rem 0 0; }
+.form-comentario { border-top: 1px solid var(--borda); padding-top: 1rem; margin-top: 0.5rem; }
+.paineis-admin { display: grid; gap: 1rem; margin-top: 1.25rem; }
+.painel-admin { border: 1px solid var(--borda-campo); border-radius: var(--raio); padding: 0.75rem 1rem; }
+.painel-admin h3 { margin-top: 0; }
+.lista-checks { border: 1px solid var(--borda); border-radius: var(--raio); padding: 0.5rem 0.75rem; max-height: 320px; overflow: auto; }
+.lista-checks legend { font-weight: 600; padding: 0 0.25rem; }
+.novidade-atencao { border-left: 5px solid var(--aviso-borda); padding-left: 0.75rem; }
+
+@media print {
+  .relatorio-mensal { font-size: 10.5pt; }
+  .relatorio-mensal .relatorio-cabecalho { margin-bottom: 0.5rem; padding-bottom: 0.4rem; }
+  .relatorio-mensal h2 { font-size: 14pt; margin: 0.2rem 0; }
+  .relatorio-mensal h3 { font-size: 11pt; margin: 0 0 0.25rem; }
+  .rm-secao { margin-bottom: 0.5rem; }
+  .rm-quadro { grid-template-columns: repeat(5, 1fr); gap: 0.3rem; }
+  .rm-quadro div { padding: 0.25rem 0.4rem; border-color: #cccccc; }
+  .rm-quadro dd { font-size: 12pt; }
+  .rm-duas-colunas { grid-template-columns: 1fr 1fr; }
+  .rm-grupo th, .rm-grupo td { background: #f2f4f8; }
+  .rm-anexo { break-before: page; }
+  .rm-assinaturas { margin-top: 1.5rem; }
+  .relatorio-mensal .texto-pequeno { font-size: 8.5pt; }
+  .aviso-novidades, .status-backup { display: none !important; }
+  .rm-linha { border-top-color: #000000; }
+  @page { size: A4; margin: 12mm; }
+}
+
 @media (prefers-reduced-motion: reduce) { .recarregando { transition: none; } }
 
 @media print {
@@ -906,4 +1057,32 @@ input[aria-invalid='true'], textarea[aria-invalid='true'], .com-erro { border-co
   .tabela tr { break-inside: avoid; }
   h3 { break-after: avoid; }
   @page { margin: 12mm; }
+}
+
+/* =============================================================================
+   v5.1 — Diálogos, cadastro de usuários e troca obrigatória de senha
+   ============================================================================= */
+.dialogo-fundo {
+  position: fixed; inset: 0; z-index: 60; background: var(--veu);
+  display: flex; align-items: center; justify-content: center; padding: 1rem; overflow-y: auto;
+}
+.dialogo {
+  background: var(--superficie); color: var(--texto); border: 1px solid var(--borda);
+  border-radius: var(--raio-cartao); box-shadow: var(--sombra-forte);
+  width: 100%; max-width: 480px; padding: 1.4rem; max-height: calc(100vh - 2rem); overflow-y: auto;
+}
+.dialogo-titulo { margin-top: 0; }
+.senha-provisoria { margin: 0.75rem 0; text-align: center; }
+.senha-provisoria code {
+  display: inline-block; font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
+  font-size: 1.35rem; letter-spacing: 0.08em; padding: 0.5rem 0.9rem; border: 1px dashed var(--borda-campo);
+  background: var(--primaria-suave); color: var(--primaria-forte); overflow-wrap: anywhere; user-select: all;
+}
+.form-novo-usuario { margin-bottom: 1rem; }
+.cartao-usuario-botoes { display: flex; flex-wrap: wrap; gap: 0.4rem; justify-content: flex-end; }
+.requisitos-senha { list-style: none; padding: 0; margin: 0 0 0.75rem; font-size: 0.9rem; color: var(--texto-suave); }
+.requisito-ok { color: var(--sucesso-texto); font-weight: 600; }
+@media (max-width: 520px) {
+  .cartao-usuario-rodape { flex-wrap: wrap; }
+  .dialogo .acoes .botao { flex: 1 1 100%; }
 }

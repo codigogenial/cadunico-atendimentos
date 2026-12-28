@@ -72,9 +72,18 @@ export function mascararDataBR(texto: string): string {
   return `${digitos.slice(0, 2)}/${digitos.slice(2, 4)}/${digitos.slice(4)}`;
 }
 
-/** 'AAAA-MM-DD' → 'DD/MM/AAAA' (sem conversão de fuso). Formato desconhecido volta como veio. */
+/**
+ * 'AAAA-MM-DD' → 'DD/MM/AAAA' (data pura: sem conversão de fuso). Timestamp com hora (ex.: created_at
+ * '2026-12-29T01:00:00+00:00') vira a data no fuso LOCAL, como em formatarDataHora — recortar os 10
+ * primeiros caracteres mostraria o dia seguinte para registros feitos depois das 21h em Fortaleza.
+ * Formato desconhecido volta como veio.
+ */
 export function formatarData(iso: string | null | undefined): string {
   if (!iso) return '';
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(iso)) {
+    const d = paraDate(iso);
+    if (d) return `${doisDigitos(d.getDate())}/${doisDigitos(d.getMonth() + 1)}/${d.getFullYear()}`;
+  }
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
   return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
 }

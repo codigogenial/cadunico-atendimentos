@@ -13,6 +13,20 @@ function IconeStatus({ status }: { status: Status }) {
           <path d="M4.5 8.2l2.2 2.2 4.8-4.8" className="status-traco" />
         </svg>
       );
+    case 'no_ritmo':
+      return (
+        <svg {...comum} className="status-icone">
+          <circle cx="8" cy="8" r="7" className="status-fundo" />
+          <path d="M4.2 8h6.6M8.2 5.2L11 8l-2.8 2.8" className="status-traco" />
+        </svg>
+      );
+    case 'sem_dias':
+      return (
+        <svg {...comum} className="status-icone">
+          <rect x="1.75" y="2.75" width="12.5" height="11.5" rx="2" className="status-fundo-vazio" />
+          <path d="M4.5 6.5h7M5.5 11.5l5-3" className="status-traco-neutro" />
+        </svg>
+      );
     case 'em_risco':
       return (
         <svg {...comum} className="status-icone">
@@ -44,7 +58,10 @@ function IconeStatus({ status }: { status: Status }) {
   }
 }
 
-/** Selo de status: ícone + texto (≥100% atingida, em risco pelo ritmo no mês corrente, 80–99% atenção, <80% abaixo, sem meta). */
+/**
+ * Selo de status: ícone + texto. Mês corrente: atingida, no ritmo ou em risco (projeção < 90% da meta ajustada);
+ * meses fechados: ≥100% atingida, 80–99% atenção, <80% abaixo; sem dias disponíveis; sem meta.
+ */
 export function SeloStatus({ status }: { status: Status }) {
   return (
     <span className={`selo-status status-${status}`}>

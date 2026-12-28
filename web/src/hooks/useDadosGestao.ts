@@ -1,17 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { mensagemErro } from '../lib/supabase';
-import { buscarDesempenhoDiario, buscarDesempenhoHorario, buscarPorTipo, listarMetas, type FiltroDesempenho } from '../lib/dadosGestao';
-import { erroPeriodo, mesesDoPeriodo, type LinhaDiaria, type LinhaHoraria, type Meta } from '../lib/gestao';
-import type { LinhaRelatorio } from '../lib/types';
+import {
+  buscarDesempenhoDiario,
+  buscarDesempenhoHorario,
+  buscarDesempenhoMetas,
+  buscarDiasDisponiveis,
+  buscarPorTipo,
+  contarComTempo,
+  mensagemErroGestao,
+  type FiltroDesempenho,
+} from '../lib/dadosGestao';
+import { erroPeriodo, type LinhaDiaria, type LinhaHoraria } from '../lib/gestao';
+import type { LinhaDesempenhoMeta, LinhaDiaDisponivel, LinhaRelatorio } from '../lib/types';
 
 export interface DadosGestao {
   diario: LinhaDiaria[];
   horario: LinhaHoraria[];
   porTipo: LinhaRelatorio[];
-  metas: Meta[];
+  /** v5: desempenho_metas (meta ajustada, realizado, projeção, status). */
+  metasServidor: LinhaDesempenhoMeta[];
+  /** v5: dias_disponiveis (feriados e ausências por dia e servidor). */
+  dias: LinhaDiaDisponivel[];
+  /** v5: atendimentos com tempo registrado (null se a contagem falhar). */
+  comTempo: number | null;
 }
 
-const VAZIO: DadosGestao = { diario: [], horario: [], porTipo: [], metas: [] };
+const VAZIO: DadosGestao = { diario: [], horario: [], porTipo: [], metasServidor: [], dias: [], comTempo: null };
 
 /**
  * Carrega tudo o que a Gestão e o Relatório precisam para um filtro. Ao trocar o filtro mantém os dados
@@ -40,16 +53,18 @@ export function useDadosGestao(filtro: FiltroDesempenho | null) {
       buscarDesempenhoDiario(filtro),
       buscarDesempenhoHorario(filtro),
       buscarPorTipo(filtro),
-      listarMetas(mesesDoPeriodo(filtro.inicio, filtro.fim), filtro.funcionario),
+      buscarDesempenhoMetas(filtro),
+      buscarDiasDisponiveis(filtro),
+      contarComTempo(filtro).catch(() => null),
     ])
-      .then(([diario, horario, porTipo, metas]) => {
+      .then(([diario, horario, porTipo, metasServidor, dias, comTempo]) => {
         if (meu !== pedido.current) return;
-        setDados({ diario, horario, porTipo, metas });
+        setDados({ diario, horario, porTipo, metasServidor, dias, comTempo });
         setCarregado(true);
       })
       .catch((e) => {
         if (meu !== pedido.current) return;
-        setErro(`Não foi possível carregar os dados de desempenho. ${mensagemErro(e)}`);
+        setErro(`Não foi possível carregar os dados de desempenho. ${mensagemErroGestao(e)}`);
       })
       .finally(() => {
         if (meu === pedido.current) setCarregando(false);

@@ -331,10 +331,62 @@ no backup (backups anteriores à v5 continuam passando).
 | Coordenador pode registrar meta/ausência de **outro coordenador ou do admin lotado no mesmo CRAS** (contrato: "perfis do seu CRAS") | Toda alteração fica em `auditoria_gestao` com autor; revisar se a gestão quiser restringir (migration futura) |
 | Exclusão de usuário em *Authentication → Users* falha se ele tiver ausência, solicitação, comentário ou auditoria (FKs `on delete restrict`) | Intencional (preservação): inativar + *Ban user* |
 | Exportações do roteiro (CSV/Markdown, frontend) carregam títulos digitados por usuários | Usar `web/src/lib/csv.ts` (neutraliza `= + - @`); no Markdown, escapar `< > [ ] ( )`; nunca renderizar como HTML |
-| `service_role` é tratada como **não** admin nas RPCs de gestão (mais restrito que "SQL Editor/service" do contrato) | Intencional: nenhuma chave `service_role` é usada pelo sistema (ADR-012) |
+| `service_role` é tratada como **não** admin nas RPCs de gestão (mais restrito que "SQL Editor/service" do contrato) | Intencional: até a v5 nenhuma chave `service_role` era usada; desde a v5.1 só a Edge Function `admin-usuarios` a usa, no servidor do Supabase, e só chama as duas RPCs da v5.1 (seção 10) |
 | Mensagens distintas (`não pode comentar` × `não encontrada`) revelam a existência de um id de solicitação | Ids são UUID aleatórios; sem dado revelado |
 | Janela entre aplicar a v5 e publicar o front v5: salvar meta pelo front v4 falha (`permission denied`) | Sem efeito nos dados; publicar o front logo em seguida |
 
 **Ordem de implantação**: Backup manual verde → v4 (se ainda não) → `20261228050000_v5.sql` → `seed_v5_novidades.sql` → publicar o front v5.
 Depois, *Advisors → Security Advisor* sem alertas e um Restaurar (teste) verde com um backup já contendo a v5.
 
+
+## 10. Revisão adversarial da v5.1 — cadastro de usuários pelo app (28/12/2026)
+
+Escopo: `supabase/migrations/20261228060000_v5_1.sql`, `supabase/functions/admin-usuarios/index.ts`, `supabase/tests/v5_1_test.sql`,
+`docs/DEPLOY.md` 1.2.1, compatibilidade com `scripts/backup/*`. Método: funcionário/coordenador/admin inativo chamando a API direto,
+atacante anônimo com a chave pública, admin mal-intencionado. Provas: PGlite com todas as migrations + seeds e a v5.1 aplicada 2×
+(`v5_1_test.sql` 55 verificações, `rls_test.sql`, `v5_test.sql`, sanidade positiva/negativa, `teste_sql.mjs`) e Deno (14 testes da função
+com cliente Supabase falso, `deno check` sem erros).
+
+**Desenho**: a `service_role` existe só como variável do servidor da Edge Function (injetada pelo Supabase; nunca no repositório, no
+GitHub ou no site — conferido por busca no repositório e no `web/dist`). A função confere o JWT (`auth.getUser`) e o perfil
+(`papel = 'admin' and ativo and not trocar_senha`) **antes** de validar o corpo; as RPCs `admin_usuario_concluir_*` são `security definer`,
+`search_path = ''`, executáveis **só** por `service_role` e repetem a checagem do autor (segunda barreira).
+
+| # | Achado | Severidade | Prova | Correção (na v5.1 ainda não aplicada) |
+|---|---|---|---|---|
+| 1 | **Admin com senha provisória agia como autor.** Quem cadastra (ou redefine a senha de) outro admin conhece a senha provisória dele e podia, antes da primeira troca, entrar como ele e cadastrar/redefinir usuários: a auditoria registraria o outro admin como autor (repúdio/falsa autoria) | Média | `admin_usuario_concluir_redefinicao(<admin recém-criado>, f1)` **aceito** antes da correção | `_admin_usuario_exige_autor` recusa autor com `trocar_senha = true` (`42501 'Defina sua nova senha antes de gerenciar usuários.'`) e a função responde 403 com a mesma mensagem antes de qualquer outra ação. Testes `c22`, `c23` e Deno |
+| 2 | **Marcador `app.senha_trocada` forjável por SQL.** A trigger `perfis_protege_campos` aceitava `trocar_senha` true→false do próprio perfil só com o GUC `app.senha_trocada = 'on'`. Pelo PostgREST é inalcançável (só grava GUCs `request.*`/`role`; `set_config` fica em `pg_catalog`, não exposto; nenhuma função exposta executa SQL dinâmico), mas qualquer sessão SQL com papel `authenticated` pulava a troca obrigatória sem trocar a senha | Baixa (defesa em profundidade) | `set_config('app.senha_trocada','on',true)` + `update perfis set trocar_senha=false` **aceito** com a senha provisória ainda vigente | A trigger também exige `not _senha_provisoria_vigente(id)` (mesma regra da RPC `senha_trocada`, agora num helper interno sem EXECUTE para a API). Teste `s2b` |
+| 3 | Corpo da requisição lido inteiro antes do limite de 8 KB quando não há `Content-Length` (chunked) — antes até da autorização | Baixa (custo/memória) | Teste Deno com stream de 1 MB | Leitura em stream com corte em 8 KB (`lerCorpoLimitado`, 413) |
+| 4 | `sanidade.sql` não conhecia os objetos da v5.1 | Baixa (preservação) | — | Novas checagens (só quando a v5.1 existe no backup): funções internas/só-service_role sem EXECUTE para `authenticated`, triggers de imutabilidade de `auditoria_usuarios`, nenhum INSERT/UPDATE/DELETE/TRUNCATE em `auditoria_usuarios` e nenhum privilégio em `senhas_provisorias` para `authenticated`. Provado positivo e negativo no PGlite |
+
+Sem achados em: coordenador/funcionário/admin inativo/JWT de usuário inativo chamando a função (403 antes de validar o corpo; sem 409);
+JWT inválido ou a chave `anon` como Bearer (401); RPCs `admin_usuario_concluir_*`, `_marca_senha`, `_senha_provisoria_vigente`,
+`_admin_usuario_exige_autor` e funções de trigger sem EXECUTE para `anon`/`authenticated` (inclusive contra os default privileges do Supabase);
+`senha_trocada` só altera o próprio perfil, recusa enquanto a senha provisória é a vigente, é idempotente e não deixa o marcador ligado;
+`senhas_provisorias` guarda **sha256 do hash bcrypt** (não permite testar senhas sem o sal, que não sai do `auth.users`); auditoria imutável
+(UPDATE/DELETE/TRUNCATE recusados até para `service_role`) e com CHECK que proíbe `senha`/`email`/`token` em `detalhes`; enumeração de e-mail
+por 409 só depois da autorização de admin; CORS só para `SITE_ORIGINS` (nunca `*`, `Origin: null` recusado; CORS não é barreira de
+autorização — o JWT é); senha provisória só na resposta 200 (`Cache-Control: no-store`), nunca em log, auditoria ou banco; logs só com
+etapa e códigos técnicos; gerador: 14 caracteres de um alfabeto de 62 sem ambíguos (~83 bits), `crypto.getRandomValues` com rejeição
+(sem viés) e Fisher-Yates; rollback do cadastro (RPC atômica; se falhar, `deleteUser`); redefinir só ativo e nunca a si mesmo (o usuário técnico
+do keepalive, inativo, fica de fora); backup/restauração: as tabelas novas entram no dump do `public` e na contagem do manifesto,
+`auth.sessions`/`auth.refresh_tokens` continuam fora do backup (a RPC de redefinição só as apaga no banco vivo, com fallback `-1`), colunas
+`generated always as identity` seguem o mesmo padrão já restaurado da v5.
+
+### 10.1 Riscos residuais (v5.1)
+
+| Risco | Mitigação / observação |
+|---|---|
+| **Janela de personificação da senha provisória**: até a primeira troca, quem gerou a senha (admin) pode entrar como o usuário e usar a API inteira (a tela "Defina sua nova senha" é do frontend; o RLS não olha `trocar_senha`). A senha provisória não expira | Toda geração fica em `auditoria_usuarios`; entregar a senha pessoalmente/por telefone e pedir o primeiro acesso no mesmo dia; regenerar se não for usada. Consulta de pendências: `select p.nome, s.criada_em from public.senhas_provisorias s join public.perfis p on p.id = s.perfil_id where s.criada_em < now() - interval '3 days';`. Endurecimento futuro (exige coordenação com o front): `meu_papel()`/`meu_cras()` retornarem `null` enquanto `trocar_senha = true` |
+| Admin pode criar outro admin e redefinir a senha de outro admin (contrato) | Admin já tem poder total; auditoria registra papel e autor; com o achado 1, o novo admin só age depois de trocar a senha. `perfis_protege_ultimo_admin` continua valendo |
+| Tokens de acesso já emitidos valem até expirar (até 1 h) depois de uma redefinição; o PostgREST não consulta sessões | Para cortar acesso na hora, **inativar** o perfil (o RLS bloqueia imediatamente) e, se preciso, *Ban user* |
+| Com `delete from auth.sessions` negado pelo Supabase, a resposta traz `sessoes_encerradas: false` | O Auth já encerra sessões na troca de senha pela API admin; inativar se houver suspeita |
+| Qualquer pessoa com a chave pública pode **invocar** a função (recebe 401) e consumir a cota gratuita de invocações | Cota do plano Free alta para o porte; cada chamada sem admin custa uma consulta ao Auth e nada mais. Monitorar *Edge Functions → Invocations* |
+| Sem limite de cadastros por dia (admin comprometido cria contas em massa) | Exige sessão de admin; auditoria; revisar `auditoria_usuarios` periodicamente |
+| **LGPD**: `auditoria_usuarios` guarda autor, alvo, papel, CRAS e se havia telefone/usuário (booleanos), para sempre; as FKs `on delete restrict` impedem excluir em *Authentication → Users* quem foi cadastrado pelo app | Finalidade: prestação de contas da administração pública (art. 7º II/VI e art. 16 I); sem e-mail, telefone ou senha. Procedimento de saída: inativar + *Ban user*. Definir retenção com o encarregado (DPO); expurgo exige migration |
+| A senha provisória aparece na tela do admin e pode ser copiada para mensageiros | Orientação na tela ("anote agora"); troca obrigatória no primeiro acesso |
+| Logs da plataforma das Edge Functions (metadados de requisição) ficam sob controle do Supabase | A função não registra corpo, e-mail, senha nem token |
+
+**Ordem de implantação**: Backup manual verde → `20261228060000_v5_1.sql` → `v5_1_test.sql` sem erro → publicar a Edge Function
+(`verify_jwt` ligado) → segredo `SITE_ORIGINS` → publicar o site v5.1. Depois, *Security Advisor* sem alertas e um Restaurar (teste)
+verde com um backup que já contenha a v5.1.

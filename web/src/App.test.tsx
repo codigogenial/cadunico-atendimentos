@@ -72,6 +72,24 @@ describe('App — roteamento por estado de acesso', () => {
     expect(window.location.hash).toBe('#/login');
   });
 
+  it('v5.1: trocar_senha=true bloqueia toda a navegação com "Defina sua nova senha"', async () => {
+    window.location.hash = '#/admin';
+    logado(perfil({ papel: 'admin', trocar_senha: true }));
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: 'Defina sua nova senha' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Administração' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Novo atendimento' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Administração' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sair' })).toBeTruthy();
+  });
+
+  it('v5.1: sem a coluna trocar_senha (banco pré-v5.1) o acesso segue normal', async () => {
+    logado(perfil({}));
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: 'Novo atendimento' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Defina sua nova senha' })).toBeNull();
+  });
+
   it('carregando mostra indicador acessível', () => {
     estado.auth = { carregando: true };
     render(<App />);

@@ -119,3 +119,18 @@ export const IconeLua = (p: P) => (
     <path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1Z" fill="currentColor" />
   </Svg>
 );
+
+/** v5: Melhorias (lâmpada). */
+export const IconeLampada = (p: P) => (
+  <Svg {...p}>
+    <path d="M9 18h6M10 21h4" />
+    <path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z" />
+  </Svg>
+);
+
+/** v5: Novidades (presente/estrela). */
+export const IconeEstrela = (p: P) => (
+  <Svg {...p}>
+    <path d="M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.6 6.6 19.5l1.2-6L3.3 9.3l6.1-.7z" />
+  </Svg>
+);

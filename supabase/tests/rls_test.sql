@@ -23,6 +23,11 @@
 -- pulado se o schema storage não existir). A seção 15 também usa ALTER TABLE em
 -- public.perfis (desliga um trigger por milissegundos, desfeito no ROLLBACK).
 --
+-- Versão 5: este roteiro continua valendo sem mudanças depois da v4 e da v5 (validado
+-- com init..v5, v5 aplicada 2x, seed e seed_v5_novidades). Metas (v4 via RPC), feriados,
+-- ausências, auditoria, relatório mensal, alertas, melhorias e novidades são testados
+-- em supabase/tests/v5_test.sql (rode os dois).
+--
 -- Versão 2: exige as 3 migrations (init + seguranca + v2). Verifica que não-admin
 -- não edita nem exclui (nem update direto, nem via RPC), o cronômetro
 -- (inicio_em / fim_em / duracao_segundos) e as solicitações de correção

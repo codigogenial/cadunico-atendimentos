@@ -58,6 +58,12 @@ describe('celulaCSV', () => {
     expect(celulaCSV('-10')).toBe("'-10");
   });
 
+  it('lista (ex.: marcadores) iniciada por = + - @ também é neutralizada (regressão v5)', () => {
+    expect(celulaCSV(['=CMD()', 'BPC'])).toBe("'=CMD(), BPC");
+    expect(celulaCSV(['@SUM(A1)'])).toBe("'@SUM(A1)");
+    expect(celulaCSV([-5])).toBe("'-5"); // lista vira texto: prefixo por segurança
+  });
+
   it('não altera texto que só contém = no meio', () => {
     expect(celulaCSV('a=b')).toBe('a=b');
   });

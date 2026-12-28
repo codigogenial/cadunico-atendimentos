@@ -8,9 +8,16 @@ import { somenteDigitos } from '../lib/validacao';
 import { supabase, mensagemErro } from '../lib/supabase';
 import { useAuth } from '../lib/auth';
 import { normalizar } from '../lib/texto';
-import type { Cras, Papel, Perfil, TipoAtendimento } from '../lib/types';
+import Feriados from '../components/admin/Feriados';
+import Versoes from '../components/admin/Versoes';
+import StatusBackup from '../components/admin/StatusBackup';
+import NovoUsuario from '../components/admin/NovoUsuario';
+import DialogoSenhaProvisoria from '../components/admin/DialogoSenhaProvisoria';
+import Dialogo from '../components/Dialogo';
+import { redefinirSenhaProvisoria } from '../lib/adminUsuarios';
+import type { Cras, Papel, Perfil, TipoAtendimentoV5 } from '../lib/types';
 
-type Aba = 'usuarios' | 'cras' | 'tipos';
+type Aba = 'usuarios' | 'cras' | 'tipos' | 'feriados' | 'versoes';
 type Notificar = (m: MensagemEstado) => void;
 
 /* ---------------------------------- CRAS ---------------------------------- */
@@ -100,15 +107,46 @@ function AbaCras({ notificar }: { notificar: Notificar }) {
 
 /* ---------------------------------- Tipos --------------------------------- */
 
-function LinhaTipo({ tipo, onSalvo, notificar }: { tipo: TipoAtendimento; onSalvo: () => void; notificar: Notificar }) {
+export const LIMITE_MARCADORES = 10;
+export const LIMITE_TAM_MARCADOR = 30;
+
+/** 'bpc, tsee' → ['BPC', 'TSEE'] (maiúsculas, sem repetição). O trigger do banco normaliza de novo. */
+export function lerMarcadores(texto: string): string[] {
+  return [...new Set(texto.split(/[,;]/).map((m) => m.trim().toUpperCase()).filter(Boolean))];
+}
+
+export function erroMarcadores(lista: string[]): string | null {
+  if (lista.length > LIMITE_MARCADORES) return `No máximo ${LIMITE_MARCADORES} marcadores por tipo.`;
+  if (lista.some((m) => m.length > LIMITE_TAM_MARCADOR)) return `Cada marcador deve ter até ${LIMITE_TAM_MARCADOR} caracteres.`;
+  return null;
+}
+
+/** v5: lê os tipos com marcadores; se o banco ainda não tiver a coluna, cai para a lista sem marcadores. */
+async function listarTiposComMarcadores(): Promise<{ lista: TipoAtendimentoV5[]; temMarcadores: boolean }> {
+  const { data, error } = await supabase
+    .from('tipos_atendimento')
+    .select('id, grupo, descricao, ordem, ativo, marcadores')
+    .order('grupo')
+    .order('ordem')
+    .order('descricao');
+  if (!error) return { lista: (data ?? []) as TipoAtendimentoV5[], temMarcadores: true };
+  return { lista: await listarTipos(true), temMarcadores: false };
+}
+
+function LinhaTipo({ tipo, onSalvo, notificar, temMarcadores }: { tipo: TipoAtendimentoV5; onSalvo: () => void; notificar: Notificar; temMarcadores: boolean }) {
   const [grupo, setGrupo] = useState(tipo.grupo);
   const [descricao, setDescricao] = useState(tipo.descricao);
   const [ordem, setOrdem] = useState(String(tipo.ordem));
+  const [marcadores, setMarcadores] = useState((tipo.marcadores ?? []).join(', '));
   const [salvando, setSalvando] = useState(false);
-  const alterado = grupo.trim() !== tipo.grupo || descricao.trim() !== tipo.descricao || Number(ordem) !== tipo.ordem;
-  const valido = grupo.trim() !== '' && descricao.trim() !== '' && /^-?\d+$/.test(ordem);
+  const listaMarcadores = lerMarcadores(marcadores);
+  const erroMarc = erroMarcadores(listaMarcadores);
+  const marcadoresAlterados = listaMarcadores.join(', ') !== (tipo.marcadores ?? []).join(', ');
+  const alterado =
+    grupo.trim() !== tipo.grupo || descricao.trim() !== tipo.descricao || Number(ordem) !== tipo.ordem || (temMarcadores && marcadoresAlterados);
+  const valido = grupo.trim() !== '' && descricao.trim() !== '' && /^-?\d+$/.test(ordem) && !erroMarc;
 
-  async function salvar(campos: Partial<TipoAtendimento>) {
+  async function salvar(campos: Partial<TipoAtendimentoV5>) {
     setSalvando(true);
     const { error } = await supabase.from('tipos_atendimento').update(campos).eq('id', tipo.id);
     setSalvando(false);
@@ -133,13 +171,35 @@ function LinhaTipo({ tipo, onSalvo, notificar }: { tipo: TipoAtendimento; onSalv
         <label className="sr-only" htmlFor={`to-${tipo.id}`}>Ordem</label>
         <input id={`to-${tipo.id}`} type="number" className="input-curto" value={ordem} onChange={(e) => setOrdem(e.target.value)} />
       </td>
+      {temMarcadores && (
+        <td>
+          <label className="sr-only" htmlFor={`tm-${tipo.id}`}>Marcadores (separados por vírgula)</label>
+          <input
+            id={`tm-${tipo.id}`}
+            type="text"
+            maxLength={340}
+            value={marcadores}
+            placeholder="ex.: BPC"
+            onChange={(e) => setMarcadores(e.target.value)}
+            aria-invalid={!!erroMarc}
+          />
+          {erroMarc && <p className="erro-campo">{erroMarc}</p>}
+        </td>
+      )}
       <td>{tipo.ativo ? 'Ativo' : 'Inativo'}</td>
       <td className="acoes-tabela">
         <button
           type="button"
           className="botao botao-pequeno botao-primario"
           disabled={!alterado || !valido || salvando}
-          onClick={() => void salvar({ grupo: grupo.trim(), descricao: descricao.trim(), ordem: Number(ordem) })}
+          onClick={() =>
+            void salvar({
+              grupo: grupo.trim(),
+              descricao: descricao.trim(),
+              ordem: Number(ordem),
+              ...(temMarcadores && marcadoresAlterados ? { marcadores: listaMarcadores } : {}),
+            })
+          }
         >
           Salvar
         </button>
@@ -152,12 +212,18 @@ function LinhaTipo({ tipo, onSalvo, notificar }: { tipo: TipoAtendimento; onSalv
 }
 
 function AbaTipos({ notificar }: { notificar: Notificar }) {
-  const [lista, setLista] = useState<TipoAtendimento[] | null>(null);
+  const [lista, setLista] = useState<TipoAtendimentoV5[] | null>(null);
+  const [temMarcadores, setTemMarcadores] = useState(false);
   const [busca, setBusca] = useState('');
   const [novo, setNovo] = useState({ grupo: '', descricao: '', ordem: '0' });
 
   const carregar = useCallback(() => {
-    listarTipos(true).then(setLista).catch((e) => notificar({ tipo: 'erro', texto: mensagemErro(e) }));
+    listarTiposComMarcadores()
+      .then((r) => {
+        setLista(r.lista);
+        setTemMarcadores(r.temMarcadores);
+      })
+      .catch((e) => notificar({ tipo: 'erro', texto: mensagemErro(e) }));
   }, [notificar]);
   useEffect(carregar, [carregar]);
 
@@ -201,6 +267,11 @@ function AbaTipos({ notificar }: { notificar: Notificar }) {
         </div>
         <button type="submit" className="botao botao-primario">Adicionar</button>
       </form>
+      {temMarcadores && (
+        <p className="texto-pequeno texto-suave">
+          Marcadores destacam linhas no Relatório Mensal (ex.: BPC, TSEE, DECLARAÇÃO). Separe por vírgula; até {LIMITE_MARCADORES} por tipo.
+        </p>
+      )}
       <div className="campo campo-medio">
         <label htmlFor="busca-admin-tipos">Filtrar</label>
         <input id="busca-admin-tipos" type="search" value={busca} onChange={(e) => setBusca(e.target.value)} />
@@ -211,11 +282,11 @@ function AbaTipos({ notificar }: { notificar: Notificar }) {
         <div className="tabela-rolagem">
           <table className="tabela">
             <thead>
-              <tr><th scope="col">Grupo</th><th scope="col">Descrição</th><th scope="col">Ordem</th><th scope="col">Situação</th><th scope="col">Ações</th></tr>
+              <tr><th scope="col">Grupo</th><th scope="col">Descrição</th><th scope="col">Ordem</th>{temMarcadores && <th scope="col">Marcadores</th>}<th scope="col">Situação</th><th scope="col">Ações</th></tr>
             </thead>
             <tbody>
               {filtrada.map((t) => (
-                <LinhaTipo key={`${t.id}-${t.grupo}-${t.descricao}-${t.ordem}-${t.ativo}`} tipo={t} onSalvo={carregar} notificar={notificar} />
+                <LinhaTipo key={`${t.id}-${t.grupo}-${t.descricao}-${t.ordem}-${t.ativo}-${(t.marcadores ?? []).join(',')}`} tipo={t} onSalvo={carregar} notificar={notificar} temMarcadores={temMarcadores} />
               ))}
             </tbody>
           </table>
@@ -233,7 +304,21 @@ const PAPEIS: { valor: Papel; rotulo: string }[] = [
   { valor: 'admin', rotulo: 'Administrador(a)' },
 ];
 
-function CartaoUsuario({ p, cras, euMesmo, onSalvo, notificar }: { p: Perfil; cras: Cras[]; euMesmo: boolean; onSalvo: () => void; notificar: Notificar }) {
+function CartaoUsuario({
+  p,
+  cras,
+  euMesmo,
+  onSalvo,
+  notificar,
+  onRedefinir,
+}: {
+  p: Perfil;
+  cras: Cras[];
+  euMesmo: boolean;
+  onSalvo: () => void;
+  notificar: Notificar;
+  onRedefinir: (p: Perfil) => void;
+}) {
   const [nome, setNome] = useState(p.nome);
   const [usuario, setUsuario] = useState(p.usuario ?? '');
   const [telefone, setTelefone] = useState(mascararTelefone(p.telefone));
@@ -340,9 +425,16 @@ function CartaoUsuario({ p, cras, euMesmo, onSalvo, notificar }: { p: Perfil; cr
           <input type="checkbox" checked={ativo} disabled={euMesmo} onChange={(e) => setAtivo(e.target.checked)} />
           <span>Ativo</span>
         </label>
-        <button type="button" className="botao botao-pequeno botao-primario" disabled={!alterado || salvando} onClick={() => void salvar()}>
-          {salvando ? 'Salvando…' : 'Salvar'}
-        </button>
+        <div className="cartao-usuario-botoes">
+          {p.ativo && !euMesmo && (
+            <button type="button" className="botao botao-pequeno" onClick={() => onRedefinir(p)}>
+              Gerar nova senha provisória
+            </button>
+          )}
+          <button type="button" className="botao botao-pequeno botao-primario" disabled={!alterado || salvando} onClick={() => void salvar()}>
+            {salvando ? 'Salvando…' : 'Salvar'}
+          </button>
+        </div>
       </div>
     </li>
   );
@@ -354,6 +446,11 @@ function AbaUsuarios({ notificar }: { notificar: Notificar }) {
   const [cras, setCras] = useState<Cras[]>([]);
   const [busca, setBusca] = useState('');
   const [somentePendentes, setSomentePendentes] = useState(false);
+  const [criando, setCriando] = useState(false);
+  const [confirmar, setConfirmar] = useState<Perfil | null>(null);
+  const [redefinindo, setRedefinindo] = useState(false);
+  // Senha provisória: só neste estado local, descartada ao fechar o diálogo.
+  const [senhaExibida, setSenhaExibida] = useState<{ nome: string; senha: string; titulo: string } | null>(null);
 
   const carregar = useCallback(() => {
     Promise.all([listarPerfis(), listarCras(true)])
@@ -374,13 +471,78 @@ function AbaUsuarios({ notificar }: { notificar: Notificar }) {
     );
   }, [lista, busca, somentePendentes]);
 
+  async function redefinir() {
+    if (!confirmar) return;
+    const alvo = confirmar;
+    setRedefinindo(true);
+    const r = await redefinirSenhaProvisoria(alvo.id);
+    setRedefinindo(false);
+    setConfirmar(null);
+    if (!r.ok) {
+      notificar({ tipo: 'erro', texto: r.erro });
+      return;
+    }
+    notificar({ tipo: 'sucesso', texto: `Nova senha provisória gerada para ${alvo.nome}.` });
+    setSenhaExibida({ nome: alvo.nome, senha: r.dados.senha_provisoria, titulo: 'Nova senha provisória' });
+    carregar();
+  }
+
   return (
     <div>
-      <div className="aviso-info">
-        <strong>Como criar um novo usuário:</strong> no painel do Supabase, acesse <em>Authentication → Users → Add user</em>{' '}
-        (ou <em>Invite</em>), informe o e-mail e uma senha provisória. O usuário aparecerá nesta lista como
-        “sem CRAS”; então defina nome, papel e CRAS e clique em Salvar para liberar o acesso.
+      <div className="acoes">
+        {!criando && (
+          <button type="button" className="botao botao-primario" onClick={() => setCriando(true)}>
+            Novo usuário
+          </button>
+        )}
       </div>
+      {criando && (
+        <NovoUsuario
+          cras={cras}
+          onCancelar={() => setCriando(false)}
+          onCriado={(nome, senha) => {
+            setCriando(false);
+            notificar({ tipo: 'sucesso', texto: `Usuário ${nome} criado.` });
+            setSenhaExibida({ nome, senha, titulo: 'Usuário criado: senha provisória' });
+            carregar();
+          }}
+        />
+      )}
+      {confirmar && (
+        <Dialogo
+          titulo="Gerar nova senha provisória?"
+          onFechar={() => {
+            if (!redefinindo) setConfirmar(null);
+          }}
+          descricaoId="desc-redefinir"
+          papel="alertdialog"
+        >
+          <p id="desc-redefinir">
+            Será gerada uma nova senha provisória para <strong>{confirmar.nome}</strong>. A senha atual deixa de valer,{' '}
+            <strong>todas as sessões abertas dessa pessoa serão encerradas</strong> e ela precisará definir uma nova senha no próximo acesso.
+          </p>
+          <div className="acoes">
+            <button type="button" className="botao botao-perigo" disabled={redefinindo} onClick={() => void redefinir()}>
+              {redefinindo ? 'Gerando…' : 'Gerar nova senha'}
+            </button>
+            <button type="button" className="botao" data-foco-inicial disabled={redefinindo} onClick={() => setConfirmar(null)}>
+              Cancelar
+            </button>
+          </div>
+        </Dialogo>
+      )}
+      {senhaExibida && (
+        <DialogoSenhaProvisoria
+          nome={senhaExibida.nome}
+          senha={senhaExibida.senha}
+          titulo={senhaExibida.titulo}
+          onFechar={() => setSenhaExibida(null)}
+        />
+      )}
+      <p className="texto-suave texto-pequeno">
+        Também é possível criar usuários no painel do Supabase (<em>Authentication → Users → Add user</em>): eles aparecem
+        aqui como “sem CRAS” até você definir papel e CRAS e clicar em Salvar.
+      </p>
       <div className="filtros">
         <div className="campo campo-medio">
           <label htmlFor="busca-usuarios">Buscar por nome, e-mail ou usuário</label>
@@ -406,6 +568,7 @@ function AbaUsuarios({ notificar }: { notificar: Notificar }) {
                     if (p.id === perfil?.id) void recarregarPerfil();
                   }}
                   notificar={notificar}
+                  onRedefinir={setConfirmar}
                 />
               ))}
         </ul>
@@ -427,11 +590,14 @@ export default function Administracao() {
     { id: 'usuarios', rotulo: 'Usuários' },
     { id: 'cras', rotulo: 'CRAS' },
     { id: 'tipos', rotulo: 'Tipos de atendimento' },
+    { id: 'feriados', rotulo: 'Feriados' },
+    { id: 'versoes', rotulo: 'Versões' },
   ];
 
   return (
     <section className="cartao" aria-labelledby="titulo-admin">
       <h2 id="titulo-admin">Administração</h2>
+      <StatusBackup />
       <div className="abas" role="tablist" aria-label="Seções da administração">
         {abas.map((a) => (
           <button
@@ -453,6 +619,8 @@ export default function Administracao() {
         {aba === 'usuarios' && <AbaUsuarios notificar={notificar} />}
         {aba === 'cras' && <AbaCras notificar={notificar} />}
         {aba === 'tipos' && <AbaTipos notificar={notificar} />}
+        {aba === 'feriados' && <Feriados notificar={notificar} />}
+        {aba === 'versoes' && <Versoes notificar={notificar} />}
       </div>
     </section>
   );

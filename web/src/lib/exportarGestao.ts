@@ -1,4 +1,5 @@
 // CSVs da página Gestão (Excel pt-BR: BOM, ';', CRLF, anti injeção de fórmula — ver lib/csv.ts).
+// Nenhum CSV da Gestão contém dados de famílias (NIS, nome do RF, endereço ou contato): só agregados.
 import { gerarCSV } from './csv';
 import { formatarData } from './datas';
 import { formatarDuracao } from './duracao';
@@ -7,19 +8,23 @@ import {
   ORDEM_DIAS,
   ROTULO_INDICADOR,
   ROTULO_STATUS,
+  alvoAjustado,
+  alvoMesAjustado,
   formatarDecimal,
+  inicioDoMes,
   mesCurto,
   numero,
+  rotuloAlvoMeta,
   type DesempenhoFuncionario,
   type ItemTipo,
   type Meta,
   type MatrizHoraria,
   type PontoDiario,
-  type ProgressoMeta,
 } from './gestao';
+import type { LinhaDesempenhoMeta } from './types';
 
-const dec = (n: number | null, casas = 1) => (n === null ? '' : formatarDecimal(n, casas));
-const pct = (n: number | null) => (n === null ? '' : formatarDecimal(n, 1));
+const dec = (n: number | null | undefined, casas = 1) => (n === null || n === undefined ? '' : formatarDecimal(n, casas));
+const pct = (n: number | null | undefined) => (n === null || n === undefined ? '' : formatarDecimal(n, 1));
 
 export function csvDesempenho(linhas: DesempenhoFuncionario[]): string {
   return gerarCSV(
@@ -27,10 +32,13 @@ export function csvDesempenho(linhas: DesempenhoFuncionario[]): string {
       nome: d.nome,
       cras: d.cras_nome,
       atendimentos: d.atendimentos,
+      dias_disp: dec(d.diasDisponiveis),
+      ausencias: d.ausencias ?? '',
       meta: dec(d.meta),
       pct: pct(d.pct),
       status: ROTULO_STATUS[d.status],
-      projecao: pct(d.projecaoPct),
+      projecao: dec(d.projecao),
+      meta_mes: dec(d.projecao === null || d.projecao === undefined ? null : d.alvoMesAtual),
       horas: formatarDuracao(d.segundos),
       meta_horas: dec(d.metaHoras),
       tempo_medio: d.tempoMedio === null ? '' : formatarDuracao(d.tempoMedio),
@@ -41,12 +49,15 @@ export function csvDesempenho(linhas: DesempenhoFuncionario[]): string {
       { chave: 'nome', titulo: 'Funcionário' },
       { chave: 'cras', titulo: 'CRAS' },
       { chave: 'atendimentos', titulo: 'Atendimentos' },
-      { chave: 'meta', titulo: 'Meta do período (proporcional)' },
+      { chave: 'dias_disp', titulo: 'Dias disponíveis' },
+      { chave: 'ausencias', titulo: 'Ausências' },
+      { chave: 'meta', titulo: 'Meta ajustada do período' },
       { chave: 'pct', titulo: '% atingido' },
       { chave: 'status', titulo: 'Status' },
-      { chave: 'projecao', titulo: 'Projeção do mês corrente (% da meta)' },
-      { chave: 'horas', titulo: 'Tempo registrado (hh:mm:ss)' },
-      { chave: 'meta_horas', titulo: 'Meta de horas do período' },
+      { chave: 'projecao', titulo: 'Projeção do mês corrente' },
+      { chave: 'meta_mes', titulo: 'Meta ajustada do mês corrente' },
+      { chave: 'horas', titulo: 'Tempo cronometrado (hh:mm:ss)' },
+      { chave: 'meta_horas', titulo: 'Meta de tempo cronometrado (informativa)' },
       { chave: 'tempo_medio', titulo: 'Tempo médio por atendimento (hh:mm:ss)' },
       { chave: 'por_hora', titulo: 'Atendimentos por hora cronometrada' },
       { chave: 'dias', titulo: 'Dias com registro' },
@@ -60,7 +71,7 @@ export function csvMetas(metas: Meta[], nomes: Map<string, string>, tipos: Map<n
       mes: mesCurto(m.mes),
       funcionario: nomes.get(m.funcionario_id) ?? m.funcionario_id,
       indicador: ROTULO_INDICADOR[m.indicador],
-      tipo: m.tipo_id === null ? 'Todos os tipos' : tipos.get(Number(m.tipo_id)) ?? `Tipo ${m.tipo_id}`,
+      tipo: rotuloAlvoMeta(m, tipos),
       alvo: formatarDecimal(numero(m.alvo), 2),
       observacao: m.observacao ?? '',
     })),
@@ -68,39 +79,57 @@ export function csvMetas(metas: Meta[], nomes: Map<string, string>, tipos: Map<n
       { chave: 'mes', titulo: 'Mês' },
       { chave: 'funcionario', titulo: 'Funcionário' },
       { chave: 'indicador', titulo: 'Indicador' },
-      { chave: 'tipo', titulo: 'Tipo de atendimento' },
+      { chave: 'tipo', titulo: 'Tipo / grupo de atendimento' },
       { chave: 'alvo', titulo: 'Alvo mensal' },
       { chave: 'observacao', titulo: 'Observação' },
     ],
   );
 }
 
-export function csvProgresso(itens: ProgressoMeta[], nomes: Map<string, string>, tipos: Map<number, string>): string {
+/** Metas no período a partir de desempenho_metas (fonte única: mesmo número da tabela, do PDF e do "Minha meta"). */
+export function csvMetasPeriodo(linhas: LinhaDesempenhoMeta[], nomes: Map<string, string>, tipos: Map<number, string>, mesAtual: string): string {
   return gerarCSV(
-    itens.map((p) => ({
-      funcionario: nomes.get(p.funcionario_id) ?? p.funcionario_id,
-      indicador: ROTULO_INDICADOR[p.indicador],
-      tipo: p.tipo_id === null ? 'Todos os tipos' : tipos.get(Number(p.tipo_id)) ?? `Tipo ${p.tipo_id}`,
-      meta: dec(p.metaPeriodo),
-      realizado: dec(p.realizado),
-      pct: pct(p.pct),
-      status: ROTULO_STATUS[p.status],
-      diaria: dec(p.diaria),
-    })),
+    linhas.map((l) => {
+      const corrente = inicioDoMes(l.mes) === mesAtual;
+      return {
+        funcionario: nomes.get(l.funcionario_id) ?? l.funcionario_nome,
+        cras: l.cras_nome ?? '',
+        mes: mesCurto(inicioDoMes(l.mes)),
+        indicador: ROTULO_INDICADOR[l.indicador],
+        tipo: rotuloAlvoMeta(l, tipos),
+        alvo: dec(numero(l.alvo), 2),
+        disp_periodo: dec(numero(l.dias_disponiveis_periodo)),
+        disp_mes: dec(numero(l.dias_disponiveis_mes)),
+        ausencias: l.ausencias_resumo ?? '',
+        ajustada: dec(alvoAjustado(l)),
+        realizado: dec(numero(l.realizado), 2),
+        pct: l.percentual === null ? '' : pct(numero(l.percentual)),
+        projecao: corrente && l.projecao !== null ? dec(numero(l.projecao)) : '',
+        meta_mes: corrente ? dec(alvoMesAjustado(l)) : '',
+        status: l.indicador === 'horas' ? 'Informativa' : ROTULO_STATUS[l.status],
+      };
+    }),
     [
       { chave: 'funcionario', titulo: 'Funcionário' },
+      { chave: 'cras', titulo: 'CRAS' },
+      { chave: 'mes', titulo: 'Mês' },
       { chave: 'indicador', titulo: 'Indicador' },
-      { chave: 'tipo', titulo: 'Tipo de atendimento' },
-      { chave: 'meta', titulo: 'Meta do período (proporcional)' },
+      { chave: 'tipo', titulo: 'Tipo / grupo de atendimento' },
+      { chave: 'alvo', titulo: 'Alvo mensal' },
+      { chave: 'disp_periodo', titulo: 'Dias disponíveis no período' },
+      { chave: 'disp_mes', titulo: 'Dias disponíveis no mês' },
+      { chave: 'ausencias', titulo: 'Ausências' },
+      { chave: 'ajustada', titulo: 'Meta ajustada' },
       { chave: 'realizado', titulo: 'Realizado' },
       { chave: 'pct', titulo: '% atingido' },
+      { chave: 'projecao', titulo: 'Projeção do mês corrente' },
+      { chave: 'meta_mes', titulo: 'Meta ajustada do mês corrente' },
       { chave: 'status', titulo: 'Status' },
-      { chave: 'diaria', titulo: 'Meta diária' },
     ],
   );
 }
 
-export function csvDiario(pontos: PontoDiario[]): string {
+export function csvDiario(pontos: (PontoDiario & { feriado?: string | null; ausentes?: number })[]): string {
   return gerarCSV(
     pontos.map((p) => ({
       data: formatarData(p.dia),
@@ -108,13 +137,17 @@ export function csvDiario(pontos: PontoDiario[]): string {
       atendimentos: p.atendimentos,
       tempo: formatarDuracao(p.segundos),
       meta: dec(p.meta),
+      feriado: p.feriado ?? '',
+      ausentes: p.ausentes ?? 0,
     })),
     [
       { chave: 'data', titulo: 'Data' },
       { chave: 'dia', titulo: 'Dia da semana' },
       { chave: 'atendimentos', titulo: 'Atendimentos' },
       { chave: 'tempo', titulo: 'Tempo registrado (hh:mm:ss)' },
-      { chave: 'meta', titulo: 'Meta diária' },
+      { chave: 'meta', titulo: 'Meta diária ajustada' },
+      { chave: 'feriado', titulo: 'Feriado' },
+      { chave: 'ausentes', titulo: 'Servidores ausentes' },
     ],
   );
 }

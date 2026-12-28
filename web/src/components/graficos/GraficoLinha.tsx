@@ -10,6 +10,10 @@ export interface PontoLinha {
   valor: number;
   /** Valor da linha de referência (meta) neste ponto; null = sem referência. */
   referencia: number | null;
+  /** v5: faixa de fundo neutra (ex.: feriado). Anotação, não é série. */
+  faixa?: boolean;
+  /** v5: nota extra da dica (ex.: "Feriado: Natal" ou "2 servidor(es) ausente(s)"). */
+  nota?: string | null;
 }
 
 interface Props {
@@ -74,6 +78,7 @@ export default function GraficoLinha({ pontos, nomeSerie, nomeReferencia, descri
     const p = pontos[idx];
     const linhas: EstadoDica['linhas'] = [{ chave: 'linha', valor: formatar(p.valor), rotulo: nomeSerie }];
     if (p.referencia !== null) linhas.push({ chave: 'tracejado', valor: formatar(p.referencia), rotulo: nomeReferencia });
+    if (p.nota) linhas.push({ valor: p.nota, rotulo: '' });
     return { x: x(idx), y: Math.min(y(p.valor), y(p.referencia ?? p.valor)) - 8, titulo: p.titulo, linhas };
   }
 
@@ -121,6 +126,11 @@ export default function GraficoLinha({ pontos, nomeSerie, nomeReferencia, descri
             {pontos[idx].rotulo}
           </text>
         ))}
+        {pontos.map((p, k) =>
+          p.faixa ? (
+            <rect key={`f${k}`} className="g-faixa" x={x(k) - passo / 2} y={MARGEM.topo} width={Math.max(2, passo)} height={alturaPlot} />
+          ) : null,
+        )}
         {area && <path className="g-area" d={area} />}
         {trechos.map((d, k) => <path key={k} className="g-referencia" d={d} />)}
         {n > 1 ? <path className="g-linha" d={linha} /> : n === 1 && <circle className="g-ponto" cx={x(0)} cy={y(pontos[0].valor)} r={4} />}

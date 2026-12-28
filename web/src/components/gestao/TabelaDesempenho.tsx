@@ -4,13 +4,15 @@ import { SeloStatus } from '../graficos/StatusMeta';
 import { formatarDuracao } from '../../lib/duracao';
 import { formatarDecimal, formatarPercentual, ordenarPor, type DesempenhoFuncionario, type Direcao } from '../../lib/gestao';
 
-type Coluna = 'nome' | 'atendimentos' | 'meta' | 'pct' | 'segundos' | 'tempoMedio' | 'atendPorHora' | 'diasComRegistro';
+type Coluna = 'nome' | 'atendimentos' | 'diasDisponiveis' | 'meta' | 'pct' | 'projecao' | 'segundos' | 'tempoMedio' | 'atendPorHora' | 'diasComRegistro';
 
 const COLUNAS: { chave: Coluna; titulo: string; num?: boolean }[] = [
   { chave: 'nome', titulo: 'Funcionário' },
   { chave: 'atendimentos', titulo: 'Atendimentos', num: true },
-  { chave: 'meta', titulo: 'Meta (período)', num: true },
+  { chave: 'diasDisponiveis', titulo: 'Dias disponíveis', num: true },
+  { chave: 'meta', titulo: 'Meta ajustada', num: true },
   { chave: 'pct', titulo: '% atingido', num: true },
+  { chave: 'projecao', titulo: 'Projeção do mês', num: true },
   { chave: 'segundos', titulo: 'Horas cronometradas', num: true },
   { chave: 'tempoMedio', titulo: 'Tempo médio', num: true },
   { chave: 'atendPorHora', titulo: 'Atend./hora cronometrada', num: true },
@@ -20,7 +22,7 @@ const COLUNAS: { chave: Coluna; titulo: string; num?: boolean }[] = [
 /** Tabela de desempenho por funcionário, ordenável pelos cabeçalhos (aria-sort). */
 export default function TabelaDesempenho({ linhas, mostrarCras = false }: { linhas: DesempenhoFuncionario[]; mostrarCras?: boolean }) {
   const [ordem, setOrdem] = useState<{ coluna: Coluna; direcao: Direcao }>({ coluna: 'atendimentos', direcao: 'desc' });
-  const ordenadas = ordenarPor(linhas, (l) => l[ordem.coluna], ordem.direcao);
+  const ordenadas = ordenarPor(linhas, (l) => l[ordem.coluna] ?? null, ordem.direcao);
 
   function ordenar(c: Coluna) {
     setOrdem((o) => (o.coluna === c ? { coluna: c, direcao: o.direcao === 'asc' ? 'desc' : 'asc' } : { coluna: c, direcao: c === 'nome' ? 'asc' : 'desc' }));
@@ -63,8 +65,13 @@ export default function TabelaDesempenho({ linhas, mostrarCras = false }: { linh
                 </span>
               </th>
               <td className="num">{l.atendimentos.toLocaleString('pt-BR')}</td>
+              <td className="num">
+                {formatarDecimal(l.diasDisponiveis ?? null)}
+                {l.ausencias && <span className="texto-suave texto-pequeno bloco">Ausências: {l.ausencias}</span>}
+              </td>
               <td className="num">{formatarDecimal(l.meta)}</td>
               <td className="num">{formatarPercentual(l.pct)}</td>
+              <td className="num">{l.projecao === null || l.projecao === undefined ? '—' : `${formatarDecimal(l.projecao)} de ${formatarDecimal(l.alvoMesAtual)}`}</td>
               <td className="num">{formatarDuracao(l.segundos)}</td>
               <td className="num">{l.tempoMedio === null ? '—' : formatarDuracao(l.tempoMedio)}</td>
               <td className="num">{formatarDecimal(l.atendPorHora, 2)}</td>

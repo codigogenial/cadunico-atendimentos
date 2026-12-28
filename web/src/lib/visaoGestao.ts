@@ -1,31 +1,38 @@
 import {
+  aplicarMetasServidor,
   desempenhoPorFuncionario,
-  indicadoresGerais,
+  disponibilidadePorServidor,
+  indicadoresV5,
+  inicioDoMes,
   matrizHoraria,
-  progressoDasMetas,
-  serieDiaria,
+  pessoasDasMetas,
+  serieDiariaV5,
   topTipos,
   type LinhaDiaria,
   type LinhaHoraria,
-  type Meta,
   type PessoaGestao,
 } from './gestao';
-import type { LinhaRelatorio, Perfil, TipoAtendimento } from './types';
+import type { LinhaDesempenhoMeta, LinhaDiaDisponivel, LinhaRelatorio, Perfil, TipoAtendimento } from './types';
 import type { VisaoDesempenho } from '../components/gestao/PainelDesempenho';
 
 export interface EntradaVisao {
   diario: LinhaDiaria[];
   horario: LinhaHoraria[];
   porTipo: LinhaRelatorio[];
-  metas: Meta[];
+  /** v5: public.desempenho_metas (fonte única das metas ajustadas). */
+  metasServidor: LinhaDesempenhoMeta[];
+  /** v5: public.dias_disponiveis (marcas de feriado/ausência e dias disponíveis). */
+  dias: LinhaDiaDisponivel[];
+  /** v5: atendimentos com tempo registrado no filtro (null = não carregado). */
+  comTempo: number | null;
   perfis: Perfil[];
   tipos: TipoAtendimento[];
   inicio: string;
   fim: string;
   cras: string | null;
   funcionario: string | null;
-  /** Hoje (ISO), para o status "Em risco" do mês corrente. */
-  hoje?: string;
+  /** Hoje (ISO): define o mês corrente (projeção e "Em risco"). */
+  hoje: string;
 }
 
 /**
@@ -39,31 +46,31 @@ export function pessoasDoEscopo(perfis: Perfil[], cras: string | null, funcionar
 }
 
 export function montarVisao(e: EntradaVisao): VisaoDesempenho {
-  const pessoas = pessoasDoEscopo(e.perfis, e.cras, e.funcionario);
-  // Perfis fora do escopo ainda dão nome/foto a quem aparece nos dados.
   const todos = new Map(e.perfis.map((p) => [p.id, p]));
-  // Metas só de quem está no escopo (o select de metas traz tudo o que o RLS permite).
-  const noEscopo = new Set([...pessoas.map((p) => p.id), ...e.diario.map((l) => l.funcionario_id)]);
-  const metas = e.funcionario
-    ? e.metas.filter((m) => m.funcionario_id === e.funcionario)
-    : e.cras
-      ? e.metas.filter((m) => noEscopo.has(m.funcionario_id))
-      : e.metas;
-  const desempenho = desempenhoPorFuncionario(e.diario, metas, pessoas, e.inicio, e.fim, e.hoje).map((d) => {
+  // Metas do servidor já vêm no escopo do filtro (p_cras/p_funcionario) e da RLS.
+  const linhas = e.funcionario ? e.metasServidor.filter((l) => l.funcionario_id === e.funcionario) : e.metasServidor;
+  const pessoas = [...pessoasDoEscopo(e.perfis, e.cras, e.funcionario)];
+  const ids = new Set(pessoas.map((p) => p.id));
+  for (const p of pessoasDasMetas(linhas)) if (!ids.has(p.id)) pessoas.push(p);
+  const mesAtual = inicioDoMes(e.hoje);
+  const base = desempenhoPorFuncionario(e.diario, [], pessoas, e.inicio, e.fim);
+  const desempenho = aplicarMetasServidor(base, linhas, disponibilidadePorServidor(e.dias), mesAtual).map((d) => {
     const p = todos.get(d.funcionario_id);
     return p ? { ...d, nome: p.nome, avatar_path: p.avatar_path ?? null } : d;
   });
   const nomes = new Map<string, string>();
   for (const l of e.diario) nomes.set(l.funcionario_id, l.funcionario_nome);
+  for (const l of linhas) nomes.set(l.funcionario_id, l.funcionario_nome);
   for (const p of e.perfis) nomes.set(p.id, p.nome);
   return {
     desempenho,
-    indicadores: indicadoresGerais(desempenho),
-    serie: serieDiaria(e.diario, metas, e.inicio, e.fim, e.funcionario),
+    indicadores: indicadoresV5(desempenho, linhas, mesAtual, e.comTempo),
+    serie: serieDiariaV5(e.diario, linhas, e.dias, e.inicio, e.fim, e.funcionario),
     tipos: topTipos(e.porTipo, 10),
     matriz: matrizHoraria(e.horario),
-    progresso: progressoDasMetas(metas, e.diario, e.porTipo, e.inicio, e.fim, e.hoje),
+    metas: linhas,
     nomes,
     nomesTipos: new Map(e.tipos.map((t) => [t.id, t.descricao])),
+    mesAtual,
   };
 }

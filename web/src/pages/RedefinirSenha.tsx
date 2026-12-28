@@ -7,7 +7,7 @@ import Mensagem, { type MensagemEstado } from '../components/Mensagem';
 const MINIMO = 8;
 
 export default function RedefinirSenha() {
-  const { session, recuperacaoSenha, concluirRecuperacao, sair } = useAuth();
+  const { session, perfil, recuperacaoSenha, concluirRecuperacao, sair, marcarSenhaTrocada } = useAuth();
   const navigate = useNavigate();
   const [senha, setSenha] = useState('');
   const [confirmacao, setConfirmacao] = useState('');
@@ -35,6 +35,11 @@ export default function RedefinirSenha() {
     // Encerra as demais sessões da conta (outros aparelhos/navegadores): uma sessão
     // esquecida aberta ou roubada perde o acesso junto com a senha antiga.
     await supabase.auth.signOut({ scope: 'others' }).catch(() => undefined);
+    // v5.1: se a pessoa estava com senha provisória e redefiniu pelo link, a troca já vale.
+    if (perfil?.trocar_senha) {
+      const { error: erroRpc } = await supabase.rpc('senha_trocada');
+      if (!erroRpc) marcarSenhaTrocada();
+    }
     setSenha('');
     setConfirmacao('');
     setMsg({ tipo: 'sucesso', texto: 'Senha alterada com sucesso.' });

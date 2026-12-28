@@ -42,6 +42,9 @@ export function mensagemErro(err: unknown): string {
   if (/rate limit|too many/i.test(msg)) return 'Muitas tentativas. Aguarde alguns minutos e tente novamente.';
   if (/should be different from the old password/i.test(msg)) return 'A nova senha deve ser diferente da atual.';
   if (/Password should be at least/i.test(msg)) return 'A senha não atende ao tamanho mínimo exigido.';
+  if (/Password should contain|weak.?password/i.test(msg) || e.code === 'weak_password')
+    return 'A senha é fraca demais para as regras do sistema: misture letras maiúsculas, minúsculas, números e símbolos.';
+  if (e.code === 'same_password') return 'A nova senha deve ser diferente da atual.';
   if (/JWT expired|session.*(missing|expired)/i.test(msg)) return 'Sua sessão expirou. Entre novamente.';
   if (e.code === '42501' || /row-level security|permission denied/i.test(msg))
     return 'Você não tem permissão para esta operação.';

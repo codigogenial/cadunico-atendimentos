@@ -54,7 +54,7 @@ export function useFiltroGestao(perfil: Perfil | null) {
 
   function atualizar(mudancas: Partial<typeof f>) {
     const novo = { ...f, ...mudancas };
-    if (mudancas.cras !== undefined && mudancas.cras !== f.cras) novo.func = '';
+    if (mudancas.cras !== undefined && mudancas.cras !== f.cras && mudancas.func === undefined) novo.func = '';
     setParams(queryDoFiltro(novo), { replace: true });
   }
 

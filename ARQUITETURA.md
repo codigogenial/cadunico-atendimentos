@@ -590,7 +590,7 @@ RPCs (security definer):
 | `comentar_melhoria(p_id uuid, p_texto text) returns bigint` | solicitante; admin; coordenador se vê a melhoria | `42501 'Você não pode comentar nesta solicitação.'`; 1..2000 |
 | `editar_comentario_melhoria(p_evento bigint, p_texto text) returns void` | autor, até 15 min, não oculto | `P0001 'O prazo de 15 minutos para corrigir o comentário terminou.'` |
 | `ocultar_comentario_melhoria(p_evento bigint, p_motivo text) returns void` | admin | `texto := null` (conteúdo descartado, minimização LGPD), linha preservada; motivo 5..300 |
-| `redigir_melhoria(p_id uuid, p_titulo text, p_descricao text, p_beneficio text, p_motivo text) returns void` | admin | remove dado pessoal escrito por engano; evento `redacao` com o motivo (texto antigo não é guardado) |
+| `redigir_melhoria(p_id uuid, p_titulo text, p_descricao text, p_beneficio text, p_motivo text, p_justificativa_urgencia text default null, p_motivo_prazo text default null) returns void` | admin | remove dado pessoal escrito por engano (null mantém, texto vazio apaga); evento `redacao` com o motivo (texto antigo não é guardado) |
 | `mudar_estado_melhoria(p_id uuid, p_estado text, p_comentario text default null, p_previsao text default null, p_prioridade_final text default null, p_duplicada_de uuid default null, p_como_testar text default null) returns void` | admin (+ exceção do solicitante acima) | tabela de transições |
 | `triar_melhoria(p_id uuid, p_prioridade_final text, p_previsao text, p_ordem int) returns void` | admin | evento `triagem` quando prioridade/previsão mudam |
 | `marcar_melhoria_lida(p_id uuid) returns void` | quem vê a melhoria | upsert `lido_ate = now()` |
@@ -732,3 +732,49 @@ Exclusão lógica de atendimentos (Q1).
 - **Q3** Coordenador registra a própria ausência? (padrão: não, o admin registra).
 - **Q4** Destino do backup: artifact 90 dias + cópia mensal manual (padrão) ou também repositório privado com PAT?
 - **Q5** Roteiro de melhorias visível a todos com nome do solicitante a partir de "Planejada" (padrão)?
+
+---
+
+## 12. Versão 5.1 — Cadastro de usuários pelo app — CONTRATO
+
+Aplicada depois da v5. Migration `supabase/migrations/20261228060000_v5_1.sql` (idempotente, aditiva) +
+Edge Function `supabase/functions/admin-usuarios/index.ts` (Deno; plano Free inclui Edge Functions).
+
+### 12.1 Banco
+- `perfis.trocar_senha boolean not null default false`. Só admin (ou a Edge Function com service_role) liga;
+  o próprio usuário só desliga via RPC. Atualizar `perfis_protege_campos` (preservando a lógica vigente) para que
+  não-admin não altere `trocar_senha` diretamente.
+- RPC `public.senha_trocada() returns void` — security definer, search_path '', autenticado ativo OU inativo? (apenas
+  o próprio perfil; funciona para qualquer usuário autenticado com perfil) — põe `trocar_senha = false` do próprio perfil.
+- Tabela imutável `auditoria_usuarios (id bigint identity pk, em timestamptz default now(), autor_id uuid references perfis
+  on delete restrict, alvo_id uuid references perfis on delete restrict, acao text check in ('criar','redefinir_senha'),
+  detalhes jsonb)` — RLS: só admin lê; ninguém grava pela API (só service_role da função); triggers impedem update/delete.
+  Nunca guardar senha nem e-mail completo em `detalhes` (só papel/cras).
+
+### 12.2 Edge Function `admin-usuarios` (verify_jwt = true)
+- Segredos (Supabase → Edge Functions → Secrets): `SUPABASE_SERVICE_ROLE_KEY` (já injetado pelo Supabase como
+  variável padrão), `SITE_ORIGINS` (ex.: `https://codigogenial.github.io,http://localhost:5173`).
+- CORS: só origens de `SITE_ORIGINS`; métodos POST/OPTIONS.
+- Autorização: lê o JWT do header Authorization, `auth.getUser(jwt)`, confere em `perfis` (via service_role)
+  `papel = 'admin' and ativo`. Senão 403 `{erro:"Somente administradores ativos podem gerenciar usuários."}`.
+  Admin com `trocar_senha = true` também recebe 403 `{erro:"Defina sua nova senha antes de gerenciar usuários."}`
+  (revisão de segurança: impede agir em nome de um admin recém-criado com a senha provisória). Corpo limitado a 8 KB (413).
+- POST `{acao:"criar", nome, email, telefone?, usuario?, papel, cras_id}`:
+  valida (e-mail, nome 3–120, papel ∈ funcionario|coordenador|admin, cras_id existente e ativo (obrigatório exceto admin),
+  telefone 10–11 dígitos, usuario ^[a-z0-9._]{3,30}$); gera senha provisória forte (12+ caracteres, crypto.getRandomValues,
+  sem caracteres ambíguos); `auth.admin.createUser({email, password, email_confirm:true, user_metadata:{nome, usuario}})`;
+  atualiza `perfis` (nome, papel, cras_id, telefone, usuario, trocar_senha=true); grava auditoria; responde
+  `{id, senha_provisoria}`. Se o perfil falhar, desfaz (apaga o usuário recém-criado). E-mail já existente → 409
+  `{erro:"Já existe um usuário com este e-mail."}`.
+- POST `{acao:"redefinir_senha", user_id}`: nova senha provisória, `trocar_senha=true`, encerra as sessões do usuário
+  (`auth.admin.signOut` / revogar refresh tokens), auditoria; responde `{senha_provisoria}`. Não permite redefinir o
+  usuário técnico do keepalive (perfil inativo sem CRAS com nome 'Sistema (keepalive)')? — permitir só para perfis ativos.
+- Erros sempre `{erro:"<mensagem em português>"}`; nunca logar senha, e-mail ou token.
+
+### 12.3 Frontend
+- Administração → Usuários: botão "Novo usuário" (formulário: nome, e-mail, telefone, nome de usuário, papel, CRAS) →
+  `supabase.functions.invoke('admin-usuarios', {body})`; mostra a senha provisória UMA vez (botão copiar, aviso
+  "anote agora; ela não será exibida de novo"); botão "Gerar nova senha provisória" por usuário (com confirmação).
+- Usuário com `perfil.trocar_senha = true` é levado a uma tela obrigatória "Defina sua nova senha" (mín. 8, confirmação,
+  diferente da provisória) antes de qualquer outra rota → `auth.updateUser({password})` e depois `rpc('senha_trocada')`.
+- CSP: `connect-src` já cobre `https://<projeto>.supabase.co` (functions/v1 está no mesmo host).

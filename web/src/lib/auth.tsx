@@ -14,10 +14,20 @@ interface EstadoAuth {
   recuperacaoSenha: boolean;
   concluirRecuperacao: () => void;
   recarregarPerfil: () => Promise<void>;
+  /** v5.1: após concluir a troca obrigatória, desliga trocar_senha no perfil em memória. */
+  marcarSenhaTrocada: () => void;
   sair: () => Promise<void>;
 }
 
 const AuthContext = createContext<EstadoAuth | null>(null);
+
+const COLUNAS_PERFIL = 'id, nome, email, cras_id, papel, ativo, created_at, telefone, usuario, avatar_path';
+
+/** Erro do PostgREST para coluna inexistente (banco sem a migration v5.1). */
+export function colunaAusente(e: { code?: string; message?: string } | null): boolean {
+  if (!e) return false;
+  return e.code === '42703' || e.code === 'PGRST204' || /trocar_senha/i.test(e.message ?? '');
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
@@ -66,11 +76,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setCarregandoPerfil(true);
       setErroPerfil(null);
     }
-    const { data, error } = await supabase
-      .from('perfis')
-      .select('id, nome, email, cras_id, papel, ativo, created_at, telefone, usuario, avatar_path, cras(nome)')
-      .eq('id', uid)
-      .maybeSingle();
+    const consultar = (colunas: string) => supabase.from('perfis').select(colunas).eq('id', uid).maybeSingle();
+    let { data, error } = await consultar(`${COLUNAS_PERFIL}, trocar_senha, cras(nome)`);
+    // Banco anterior à v5.1 (sem a coluna trocar_senha): consulta de novo sem ela (= false).
+    if (error && colunaAusente(error)) ({ data, error } = await consultar(`${COLUNAS_PERFIL}, cras(nome)`));
     if (error && silencioso) {
       return;
     } else if (error) {
@@ -80,7 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } else if (data) {
       const { cras, ...resto } = data as unknown as Perfil & { cras: { nome: string } | { nome: string }[] | null };
       const c = Array.isArray(cras) ? cras[0] : cras;
-      setPerfil(resto);
+      setPerfil({ ...resto, trocar_senha: resto.trocar_senha === true });
       setCrasNome(c?.nome ?? null);
     } else if (!silencioso) {
       setPerfil(null);
@@ -113,6 +122,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       recuperacaoSenha,
       concluirRecuperacao: () => setRecuperacaoSenha(false),
       recarregarPerfil,
+      marcarSenhaTrocada: () => setPerfil((p) => (p ? { ...p, trocar_senha: false } : p)),
       sair,
     }),
     [carregandoSessao, carregandoPerfil, userId, perfilDe, session, perfil, crasNome, erroPerfil, recuperacaoSenha, recarregarPerfil, sair],

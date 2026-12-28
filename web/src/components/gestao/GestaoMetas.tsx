@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import Mensagem, { type MensagemEstado } from '../Mensagem';
 import Avatar from '../Avatar';
+import HistoricoMeta from './HistoricoMeta';
 import {
-  atualizarAlvo,
-  atualizarMeta,
-  criarMeta,
   excluirMeta,
-  inserirMetas,
   listarMetas,
   mensagemErroMeta,
   metasParaCopiar,
+  salvarMeta,
+  salvarMetasLote,
   type DadosMeta,
 } from '../../lib/dadosGestao';
 import {
@@ -20,13 +19,15 @@ import {
   inicioDoMes,
   lerAlvo,
   mesAnterior,
-  metaDiaria,
   nomeMes,
   numero,
+  periodoEncerrado,
   proximoMes,
+  rotuloAlvoMeta,
   type Indicador,
   type Meta,
 } from '../../lib/gestao';
+import { hojeISO } from '../../lib/datas';
 import { baixarCSV } from '../../lib/csv';
 import { csvMetas } from '../../lib/exportarGestao';
 import type { Cras, Perfil, TipoAtendimento } from '../../lib/types';
@@ -49,7 +50,8 @@ interface Rascunho {
   id: string | null;
   funcionario_id: string;
   indicador: Indicador;
-  tipo: string;
+  /** '' = todos os tipos; 't:<id>' = um tipo; 'g:<grupo>' = um grupo. */
+  alvoTipo: string;
   alvo: string;
   observacao: string;
 }
@@ -57,17 +59,17 @@ interface Rascunho {
 interface Aplicacao {
   cras: string;
   indicador: Indicador;
-  tipo: string;
+  alvoTipo: string;
   alvo: string;
   observacao: string;
   substituir: boolean;
 }
 
-const RASCUNHO_VAZIO: Rascunho = { id: null, funcionario_id: '', indicador: 'atendimentos', tipo: '', alvo: '', observacao: '' };
+const RASCUNHO_VAZIO: Rascunho = { id: null, funcionario_id: '', indicador: 'atendimentos', alvoTipo: '', alvo: '', observacao: '' };
 
 /**
  * Quem pode receber meta do usuário: admin qualquer pessoa; coordenador só pessoas do seu CRAS
- * (funcionários ou outros coordenadores), nunca a si mesmo. Espelha o trigger metas_antes_gravar.
+ * (funcionários ou outros coordenadores), nunca a si mesmo. Espelha a RPC salvar_meta.
  */
 export function podeDefinirMeta(usuario: Perfil, alvo: Pick<Perfil, 'id' | 'cras_id'> | undefined): boolean {
   if (!alvo) return false;
@@ -75,8 +77,46 @@ export function podeDefinirMeta(usuario: Perfil, alvo: Pick<Perfil, 'id' | 'cras
   return usuario.papel === 'coordenador' && alvo.id !== usuario.id && !!usuario.cras_id && alvo.cras_id === usuario.cras_id;
 }
 
+/** Converte a escolha "Tipo / grupo" em tipo_id/grupo (mutuamente exclusivos). */
+export function lerAlvoTipo(v: string): { tipo_id: number | null; grupo: string | null } {
+  if (v.startsWith('t:')) return { tipo_id: Number(v.slice(2)), grupo: null };
+  if (v.startsWith('g:')) return { tipo_id: null, grupo: v.slice(2) };
+  return { tipo_id: null, grupo: null };
+}
+
+function valorAlvoTipo(m: Pick<Meta, 'tipo_id' | 'grupo'>): string {
+  if (m.grupo) return `g:${m.grupo}`;
+  if (m.tipo_id !== null && m.tipo_id !== undefined) return `t:${m.tipo_id}`;
+  return '';
+}
+
+export function validarMotivo(motivo: string): string | null {
+  const t = motivo.trim();
+  if (t.length < 10 || t.length > 500) return 'Mês encerrado: informe o motivo da alteração (10 a 500 caracteres).';
+  return null;
+}
+
+function OpcoesAlvoTipo({ tipos, grupos }: { tipos: TipoAtendimento[]; grupos: string[] }) {
+  return (
+    <>
+      <option value="">Todos os tipos</option>
+      <optgroup label="Grupo de tipos">
+        {grupos.map((g) => (
+          <option key={`g:${g}`} value={`g:${g}`}>Grupo: {g}</option>
+        ))}
+      </optgroup>
+      <optgroup label="Um tipo">
+        {tipos.map((t) => (
+          <option key={t.id} value={`t:${t.id}`}>{t.descricao}</option>
+        ))}
+      </optgroup>
+    </>
+  );
+}
+
 export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFiltro, mesInicial, onAlterado }: Props) {
   const admin = perfil.papel === 'admin';
+  const hoje = hojeISO();
   const [mes, setMes] = useState(inicioDoMes(mesInicial));
   const [metas, setMetas] = useState<Meta[]>([]);
   const [carregando, setCarregando] = useState(false);
@@ -86,10 +126,17 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
   const [erroForm, setErroForm] = useState<string | null>(null);
   const [salvando, setSalvando] = useState(false);
   const [excluindo, setExcluindo] = useState<string | null>(null);
+  const [motivo, setMotivo] = useState('');
+  const [historico, setHistorico] = useState<{ registroId?: string; titulo: string } | null>(null);
+
+  const encerrado = periodoEncerrado('meta', mes, hoje);
+  const bloqueado = encerrado && !admin;
+  const pedeMotivo = encerrado && admin;
 
   const porId = useMemo(() => new Map(perfis.map((p) => [p.id, p])), [perfis]);
   const nomes = useMemo(() => new Map(perfis.map((p) => [p.id, p.nome])), [perfis]);
   const nomesTipos = useMemo(() => new Map(tipos.map((t) => [t.id, t.descricao])), [tipos]);
+  const grupos = useMemo(() => [...new Set(tipos.filter((t) => t.ativo).map((t) => t.grupo))].sort((a, b) => a.localeCompare(b, 'pt-BR')), [tipos]);
   const elegiveis = useMemo(
     () =>
       perfis
@@ -114,6 +161,11 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
     void carregar();
   }, [carregar]);
 
+  useEffect(() => {
+    setMotivo('');
+    setHistorico(null);
+  }, [mes]);
+
   // Coordenador não vê (nem edita) a própria meta nesta lista.
   const visiveis = useMemo(
     () =>
@@ -123,6 +175,7 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
           (a, b) =>
             (nomes.get(a.funcionario_id) ?? '').localeCompare(nomes.get(b.funcionario_id) ?? '', 'pt-BR') ||
             a.indicador.localeCompare(b.indicador) ||
+            (a.grupo ?? '').localeCompare(b.grupo ?? '') ||
             (a.tipo_id ?? 0) - (b.tipo_id ?? 0),
         ),
     [metas, admin, perfil.id, nomes],
@@ -140,6 +193,13 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
     onAlterado?.();
   }
 
+  /** Motivo exigido em mês encerrado (admin). null = pode seguir. */
+  function conferirMotivo(): string | null {
+    if (bloqueado) return 'Mês encerrado: somente o administrador pode alterar, informando o motivo.';
+    if (pedeMotivo) return validarMotivo(motivo);
+    return null;
+  }
+
   async function salvar(e: FormEvent) {
     e.preventDefault();
     if (!rascunho) return;
@@ -149,20 +209,15 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
     const alvo = lerAlvo(rascunho.alvo);
     if (typeof alvo === 'string') return setErroForm(alvo);
     if (rascunho.observacao.length > 500) return setErroForm('A observação deve ter no máximo 500 caracteres.');
-    const dados: DadosMeta = {
-      funcionario_id: rascunho.funcionario_id,
-      mes,
-      indicador: rascunho.indicador,
-      tipo_id: rascunho.tipo ? Number(rascunho.tipo) : null,
-      alvo,
-      observacao: rascunho.observacao,
-    };
+    const erroMotivo = conferirMotivo();
+    if (erroMotivo) return setErroForm(erroMotivo);
+    const { tipo_id, grupo } = lerAlvoTipo(rascunho.alvoTipo);
+    const dados: DadosMeta = { funcionario_id: rascunho.funcionario_id, mes, indicador: rascunho.indicador, tipo_id, grupo, alvo, observacao: rascunho.observacao };
     if (metas.some((m) => m.id !== rascunho.id && chaveMeta(m) === chaveMeta(dados)))
-      return setErroForm('Já existe uma meta deste indicador (e tipo) para este funcionário neste mês. Edite a meta existente.');
+      return setErroForm('Já existe uma meta deste indicador (e tipo/grupo) para este funcionário neste mês. Edite a meta existente.');
     setSalvando(true);
     try {
-      if (rascunho.id) await atualizarMeta(rascunho.id, dados);
-      else await criarMeta(dados);
+      await salvarMeta(rascunho.id, dados, pedeMotivo ? motivo : null);
       const editou = !!rascunho.id;
       setRascunho(null);
       depoisDeGravar(editou ? 'Meta atualizada.' : 'Meta criada.');
@@ -174,11 +229,13 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
   }
 
   async function excluir(id: string) {
+    const erroMotivo = conferirMotivo();
+    if (erroMotivo) return setMsg({ tipo: 'erro', texto: erroMotivo });
     setSalvando(true);
     try {
-      await excluirMeta(id);
+      await excluirMeta(id, pedeMotivo ? motivo : null);
       setExcluindo(null);
-      depoisDeGravar('Meta excluída.');
+      depoisDeGravar('Meta excluída. Ela continua no histórico.');
     } catch (err) {
       setMsg({ tipo: 'erro', texto: mensagemErroMeta(err) });
     } finally {
@@ -188,6 +245,8 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
 
   async function copiarAnterior() {
     setMsg(null);
+    const erroMotivo = conferirMotivo();
+    if (erroMotivo) return setMsg({ tipo: 'erro', texto: erroMotivo });
     setSalvando(true);
     const anterior = mesAnterior(mes);
     try {
@@ -198,7 +257,7 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
       } else if (novas.length === 0) {
         setMsg({ tipo: 'info', texto: `Todas as metas de ${nomeMes(anterior)} que você pode definir já existem em ${nomeMes(mes)}.` });
       } else {
-        await inserirMetas(novas);
+        await salvarMetasLote(novas, pedeMotivo ? motivo : null);
         depoisDeGravar(`${novas.length} meta(s) copiada(s) de ${nomeMes(anterior)}. As que já existiam foram mantidas.`);
       }
     } catch (err) {
@@ -216,24 +275,32 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
     if (!aplicar.cras) return setErroForm('Escolha o CRAS.');
     const alvo = lerAlvo(aplicar.alvo);
     if (typeof alvo === 'string') return setErroForm(alvo);
-    const tipoId = aplicar.tipo ? Number(aplicar.tipo) : null;
+    const erroMotivo = conferirMotivo();
+    if (erroMotivo) return setErroForm(erroMotivo);
+    const { tipo_id, grupo } = lerAlvoTipo(aplicar.alvoTipo);
     const destino = elegiveis.filter((p) => p.cras_id === aplicar.cras);
     if (destino.length === 0) return setErroForm('Nenhuma pessoa ativa neste CRAS pode receber a meta.');
     const existentes = new Map(metas.map((m) => [chaveMeta(m), m]));
     const novas: DadosMeta[] = [];
-    const atualizar: string[] = [];
+    const atualizar: Meta[] = [];
     let mantidas = 0;
     for (const p of destino) {
-      const dados: DadosMeta = { funcionario_id: p.id, mes, indicador: aplicar.indicador, tipo_id: tipoId, alvo, observacao: aplicar.observacao };
+      const dados: DadosMeta = { funcionario_id: p.id, mes, indicador: aplicar.indicador, tipo_id, grupo, alvo, observacao: aplicar.observacao };
       const atual = existentes.get(chaveMeta(dados));
       if (!atual) novas.push(dados);
-      else if (aplicar.substituir) atualizar.push(atual.id);
+      else if (aplicar.substituir) atualizar.push(atual);
       else mantidas++;
     }
     setSalvando(true);
     try {
-      await inserirMetas(novas);
-      await atualizarAlvo(atualizar, alvo, aplicar.observacao);
+      if (novas.length) await salvarMetasLote(novas, pedeMotivo ? motivo : null);
+      for (const m of atualizar) {
+        await salvarMeta(
+          m.id,
+          { funcionario_id: m.funcionario_id, mes, indicador: m.indicador, tipo_id: m.tipo_id ?? null, grupo: m.grupo ?? null, alvo, observacao: aplicar.observacao },
+          pedeMotivo ? motivo : null,
+        );
+      }
       setAplicar(null);
       depoisDeGravar(
         `Meta aplicada: ${novas.length} criada(s)${atualizar.length ? `, ${atualizar.length} atualizada(s)` : ''}${mantidas ? `, ${mantidas} mantida(s) (já existiam)` : ''}.`,
@@ -256,7 +323,7 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
     rascunho?.id && !elegiveis.some((p) => p.id === rascunho.funcionario_id)
       ? [...elegiveis, porId.get(rascunho.funcionario_id)].filter((p): p is Perfil => !!p)
       : elegiveis;
-  const alvoDigitado = rascunho ? lerAlvo(rascunho.alvo) : null;
+  const desabilitar = salvando || bloqueado;
 
   return (
     <section className="cartao" aria-labelledby="titulo-metas">
@@ -269,9 +336,28 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
         </div>
       </div>
       <p className="texto-suave texto-pequeno">
-        Metas mensais por pessoa. Meta diária = alvo ÷ dias úteis (seg–sex) do mês. Feriados e ausências ainda não são descontados.
+        Metas mensais por pessoa: atendimentos de todos os tipos (recomendado), de um grupo ou de um tipo. Feriados e ausências registradas
+        são descontados automaticamente da meta ajustada. Metas de tempo cronometrado são só informativas.
         {!admin && ' Como coordenador(a), você define metas das pessoas do seu CRAS; a sua própria meta é definida pelo administrador.'}
       </p>
+
+      {bloqueado && (
+        <div className="aviso-info" role="note">
+          <strong>Mês encerrado.</strong> As metas de {nomeMes(mes)} só podem ser alteradas pelo administrador, informando o motivo.
+        </div>
+      )}
+      {pedeMotivo && (
+        <div className="aviso-encerrado">
+          <p>
+            <strong>Mês encerrado.</strong> Toda alteração em {nomeMes(mes)} fica registrada no histórico com o motivo.
+          </p>
+          <div className="campo">
+            <label htmlFor="meta-motivo">Motivo da alteração <span className="obrigatorio">*</span></label>
+            <textarea id="meta-motivo" rows={2} maxLength={500} value={motivo} onChange={(e) => setMotivo(e.target.value)} aria-describedby="dica-meta-motivo" />
+            <span id="dica-meta-motivo" className="texto-suave texto-pequeno">De 10 a 500 caracteres. Não escreva dados de famílias.</span>
+          </div>
+        </div>
+      )}
 
       <Mensagem msg={msg} onFechar={() => setMsg(null)} />
 
@@ -279,7 +365,7 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
         <button
           type="button"
           className="botao botao-primario"
-          disabled={salvando || elegiveis.length === 0}
+          disabled={desabilitar || elegiveis.length === 0}
           onClick={() => {
             fecharFormularios();
             setRascunho({ ...RASCUNHO_VAZIO });
@@ -287,16 +373,16 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
         >
           Nova meta
         </button>
-        <button type="button" className="botao" disabled={salvando} onClick={() => void copiarAnterior()}>
+        <button type="button" className="botao" disabled={desabilitar} onClick={() => void copiarAnterior()}>
           Copiar metas do mês anterior
         </button>
         <button
           type="button"
           className="botao"
-          disabled={salvando || elegiveis.length === 0}
+          disabled={desabilitar || elegiveis.length === 0}
           onClick={() => {
             fecharFormularios();
-            setAplicar({ cras: admin ? crasFiltro ?? '' : crasDoCoordenador, indicador: 'atendimentos', tipo: '', alvo: '', observacao: '', substituir: false });
+            setAplicar({ cras: admin ? crasFiltro ?? '' : crasDoCoordenador, indicador: 'atendimentos', alvoTipo: '', alvo: '', observacao: '', substituir: false });
           }}
         >
           Aplicar a todos do CRAS
@@ -304,7 +390,21 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
         <button type="button" className="botao" disabled={visiveis.length === 0} onClick={exportar}>
           Exportar metas (CSV)
         </button>
+        <button type="button" className="botao" onClick={() => setHistorico({ titulo: `Histórico das metas — ${nomeMes(mes)}` })}>
+          Histórico do mês
+        </button>
       </div>
+
+      {historico && (
+        <HistoricoMeta
+          registroId={historico.registroId}
+          mes={historico.registroId ? undefined : mes}
+          nomes={nomes}
+          nomesTipos={nomesTipos}
+          titulo={historico.titulo}
+          onFechar={() => setHistorico(null)}
+        />
+      )}
 
       {rascunho && (
         <form className="form-meta" onSubmit={(e) => void salvar(e)} aria-labelledby="titulo-form-meta" noValidate>
@@ -330,12 +430,9 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
               </select>
             </div>
             <div className="campo">
-              <label htmlFor="meta-tipo">Tipo de atendimento</label>
-              <select id="meta-tipo" value={rascunho.tipo} onChange={(e) => setRascunho({ ...rascunho, tipo: e.target.value })}>
-                <option value="">Todos os tipos</option>
-                {tipos.map((t) => (
-                  <option key={t.id} value={String(t.id)}>{t.descricao}</option>
-                ))}
+              <label htmlFor="meta-tipo">Tipo ou grupo de atendimento</label>
+              <select id="meta-tipo" value={rascunho.alvoTipo} onChange={(e) => setRascunho({ ...rascunho, alvoTipo: e.target.value })}>
+                <OpcoesAlvoTipo tipos={tipos} grupos={grupos} />
               </select>
             </div>
             <div className="campo">
@@ -352,12 +449,15 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
                 onChange={(e) => setRascunho({ ...rascunho, alvo: e.target.value })}
               />
               <span id="dica-meta-alvo" className="texto-suave texto-pequeno">
-                {typeof alvoDigitado === 'number'
-                  ? `Meta diária: ${formatarValorIndicador(rascunho.indicador, metaDiaria(alvoDigitado, mes))}`
-                  : 'Maior que 0 e até 100.000.'}
+                Maior que 0 e até 100.000. A meta de cada pessoa é ajustada pelos dias disponíveis (feriados e ausências).
               </span>
             </div>
           </div>
+          {rascunho.indicador === 'horas' && (
+            <p className="texto-suave texto-pequeno">
+              Meta de tempo cronometrado é informativa: não entra no status nem no % geral (o cronômetro mede o tempo de atendimento, não a jornada).
+            </p>
+          )}
           <div className="campo">
             <label htmlFor="meta-obs">Observação</label>
             <textarea id="meta-obs" rows={2} maxLength={500} value={rascunho.observacao} onChange={(e) => setRascunho({ ...rascunho, observacao: e.target.value })} />
@@ -395,12 +495,9 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
               </select>
             </div>
             <div className="campo">
-              <label htmlFor="ap-tipo">Tipo de atendimento</label>
-              <select id="ap-tipo" value={aplicar.tipo} onChange={(e) => setAplicar({ ...aplicar, tipo: e.target.value })}>
-                <option value="">Todos os tipos</option>
-                {tipos.map((t) => (
-                  <option key={t.id} value={String(t.id)}>{t.descricao}</option>
-                ))}
+              <label htmlFor="ap-tipo">Tipo ou grupo de atendimento</label>
+              <select id="ap-tipo" value={aplicar.alvoTipo} onChange={(e) => setAplicar({ ...aplicar, alvoTipo: e.target.value })}>
+                <OpcoesAlvoTipo tipos={tipos} grupos={grupos} />
               </select>
             </div>
             <div className="campo">
@@ -418,7 +515,7 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
           </label>
           <p className="texto-suave texto-pequeno">
             Recebem a meta: {aplicar.cras ? `${elegiveis.filter((p) => p.cras_id === aplicar.cras).length} pessoa(s) ativa(s) do CRAS` : 'escolha o CRAS'}
-            {!admin && ' (exceto você)'}.
+            {!admin && ' (exceto você)'}. As ausências já registradas reduzem a meta ajustada de cada um.
           </p>
           {erroForm && <p className="erro-campo" role="alert">{erroForm}</p>}
           <div className="acoes">
@@ -440,9 +537,8 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
               <tr>
                 <th scope="col">Funcionário</th>
                 <th scope="col">Indicador</th>
-                <th scope="col">Tipo</th>
+                <th scope="col">Tipo / grupo</th>
                 <th scope="col" className="num">Alvo mensal</th>
-                <th scope="col" className="num">Meta diária</th>
                 <th scope="col">Observação</th>
                 <th scope="col"><span className="sr-only">Ações</span></th>
               </tr>
@@ -450,7 +546,7 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
             <tbody>
               {visiveis.map((m) => {
                 const nome = nomes.get(m.funcionario_id) ?? 'Funcionário';
-                const pode = permitido(m.funcionario_id);
+                const pode = permitido(m.funcionario_id) && !bloqueado;
                 const descricao = `${nome} (${ROTULO_INDICADOR[m.indicador]})`;
                 return (
                   <tr key={m.id}>
@@ -459,33 +555,44 @@ export default function GestaoMetas({ perfil, crasLista, perfis, tipos, crasFilt
                       <span>{nome}</span>
                     </th>
                     <td>{ROTULO_INDICADOR[m.indicador]}</td>
-                    <td>{m.tipo_id === null ? 'Todos' : nomesTipos.get(Number(m.tipo_id)) ?? `Tipo ${m.tipo_id}`}</td>
+                    <td>{rotuloAlvoMeta(m, nomesTipos)}</td>
                     <td className="num">{formatarValorIndicador(m.indicador, numero(m.alvo))}</td>
-                    <td className="num">{formatarValorIndicador(m.indicador, metaDiaria(numero(m.alvo), mes))}</td>
                     <td className="texto-quebra">{m.observacao}</td>
                     <td className="acoes-tabela">
-                      {pode && excluindo !== m.id && (
+                      {excluindo !== m.id && (
                         <>
+                          {pode && (
+                            <>
+                              <button
+                                type="button"
+                                className="botao botao-pequeno"
+                                aria-label={`Editar meta de ${descricao}`}
+                                onClick={() => {
+                                  fecharFormularios();
+                                  setRascunho({
+                                    id: m.id,
+                                    funcionario_id: m.funcionario_id,
+                                    indicador: m.indicador,
+                                    alvoTipo: valorAlvoTipo(m),
+                                    alvo: formatarDecimal(numero(m.alvo), 2).replace(/\./g, ''),
+                                    observacao: m.observacao ?? '',
+                                  });
+                                }}
+                              >
+                                Editar
+                              </button>
+                              <button type="button" className="botao botao-pequeno" aria-label={`Excluir meta de ${descricao}`} onClick={() => setExcluindo(m.id)}>
+                                Excluir
+                              </button>
+                            </>
+                          )}
                           <button
                             type="button"
                             className="botao botao-pequeno"
-                            aria-label={`Editar meta de ${descricao}`}
-                            onClick={() => {
-                              fecharFormularios();
-                              setRascunho({
-                                id: m.id,
-                                funcionario_id: m.funcionario_id,
-                                indicador: m.indicador,
-                                tipo: m.tipo_id === null ? '' : String(m.tipo_id),
-                                alvo: formatarDecimal(numero(m.alvo), 2).replace(/\./g, ''),
-                                observacao: m.observacao ?? '',
-                              });
-                            }}
+                            aria-label={`Histórico da meta de ${descricao}`}
+                            onClick={() => setHistorico({ registroId: m.id, titulo: `Histórico da meta de ${descricao}` })}
                           >
-                            Editar
-                          </button>
-                          <button type="button" className="botao botao-pequeno" aria-label={`Excluir meta de ${descricao}`} onClick={() => setExcluindo(m.id)}>
-                            Excluir
+                            Histórico
                           </button>
                         </>
                       )}

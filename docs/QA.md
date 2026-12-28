@@ -3,6 +3,16 @@
 Este documento explica como o sistema é testado, como rodar os testes e como fazer o teste de
 aceitação depois de publicar. No fim há a lista de bugs encontrados.
 
+> **Versão 5.1 (28/12/2026):** cadastro de usuários pelo app (Edge Function `admin-usuarios`, senha provisória exibida
+> uma vez, "Gerar nova senha provisória") e troca obrigatória da senha no primeiro acesso (`perfis.trocar_senha`,
+> RPC `senha_trocada`). Teste do banco, aplicação e aceitação por papel em **3.4**. Passada final do frontend v5/v5.1
+> (contrato cliente × servidor) em **3.5**.
+>
+> **Versão 5 (28/12/2026):** ausências e feriados descontados da meta, mês encerrado com motivo e auditoria,
+> metas só por RPC (e por grupo), Relatório Mensal, "Precisa de atenção", Melhorias e Novidades, registro de
+> backups e usuário técnico do keepalive. Teste do banco em **3.1** (`supabase/tests/v5_test.sql`), passo a
+> passo de aplicação em **3.2** e aceitação manual por papel em **3.3**.
+>
 > **Versão 3 (28/12/2026):** NIS, endereço e ações realizadas obrigatórios; nome do RF sem números;
 > contato só com dígitos (máscara); cronômetro sem "Zerar", com pausa automática às 11:30 e às 17:00
 > (horário de Fortaleza) e descarte do cronômetro de outro dia; "Meu perfil" com foto, @usuário e
@@ -28,7 +38,10 @@ aceitação depois de publicar. No fim há a lista de bugs encontrados.
 | Regras v3 | nome do RF, contato, telefone/@usuário, pausas 11:30/17:00 em qualquer fuso do aparelho, descarte de outro dia, validação só do que mudou (correção e edição do admin), foto (recorte, tipos, tamanho) | Vitest | `web/tests/nomeContato.test.ts`, `perfil.test.ts`, `cronometroPausas.test.ts` |
 | Componentes v3 | `Cronometro` (pausa automática com aba aberta, fechada e suspensa; sem Zerar), `MeuPerfil` (obrigatórios, máscara, @ duplicado, upload/remoção com Storage mockado, seletor de foto pelo teclado), `Avatar` (URL assinada com cache, volta às iniciais se falhar), `FormAtendimento` (edição do admin em registro antigo), `FormCorrecao` (contato antigo em texto livre) | Vitest + Testing Library | `web/src/**/*.test.tsx` |
 | Segurança no banco (RLS) | anon, funcionário, coordenador, admin, inativo, sem CRAS, RPCs, cronômetro, correções; v3: obrigatórios, nome/contato, perfil, bucket `avatares` | SQL puro com asserções | `supabase/tests/rls_test.sql` |
-| Aceitação | fluxos reais com cada papel, no site publicado | roteiro manual | seções 4 (v3) e 5 (v2) |
+| Banco v4/v5 | metas só por RPC, mês encerrado/carência, feriados, ausências (CID, própria, outro CRAS), auditoria imutável, `dias_disponiveis`/`desempenho_metas` (154,55), `resumo_mensal(_equipe)`, `alertas_gestao`, melhorias, versões/novidades, `registros_operacao`, keepalive, grants | SQL puro com asserções (SQLSTATE `QA001`) | `supabase/tests/v5_test.sql` |
+| Banco v5.1 | `trocar_senha` (só admin liga; o próprio só desliga pela RPC e só depois de trocar a senha de fato), `senha_trocada`, RPCs só de `service_role` (autor admin ativo sem senha provisória, validações, atomicidade, sessões encerradas), `auditoria_usuarios` imutável, grants | SQL puro com asserções (`QA001`) | `supabase/tests/v5_1_test.sql` |
+| Contrato cliente × servidor (v5/v5.1) | **toda** chamada `.rpc('nome', {p_...})` do front e da Edge Function existe nas migrations com exatamente esses parâmetros e sem faltar obrigatório; RPCs internas/`service_role` nunca chamadas pelo navegador; mensagens das RPCs repassadas em português; banco sem v5 → aviso "ainda não foi atualizado para a versão 5"; banco sem v5.1 → perfil carregado sem `trocar_senha` | Vitest (análise estática das migrations via `import.meta.glob`) | `web/tests/contratoRpc.test.ts`, `web/tests/v5Erros.test.ts` |
+| Aceitação | fluxos reais com cada papel, no site publicado | roteiro manual | seções 3.4 (v5.1), 3.3 (v5), 3A (v4), 4 (v3) e 5 (v2) |
 
 Princípios:
 
@@ -47,7 +60,7 @@ npm test           # roda todos os testes (vitest run)
 npm run build      # checagem de tipos + build de produção
 ```
 
-Resultado esperado: `Test Files 27 passed`, `Tests 274 passed` e build sem erros.
+Resultado esperado (28/12/2026, v5.1): `Test Files 42 passed`, `Tests 452 passed` e build sem erros.
 
 Para rodar um arquivo só: `npx vitest run tests/csv.test.ts`. Para modo observação: `npx vitest`.
 
@@ -114,6 +127,262 @@ O script foi validado localmente num Postgres embarcado (PGlite) que simula o Su
 `init + seguranca + v2 + v3 + seed`, com a v3 aplicada duas vezes (idempotência): **50 blocos OK, nenhuma
 falha, contagens iguais antes e depois (sem sujeira)**. Teste de mutação: com as políticas antigas do
 Storage (que deixavam gravar qualquer nome na própria pasta) o script falha em `[s2b]`, como esperado.
+
+**Depois da v5** o `rls_test.sql` continua valendo **sem mudanças de lógica** (só o cabeçalho foi atualizado):
+validado com `init + seguranca + v2 + v3 + v4 + v5 (2x) + seed + seed_v5_novidades (2x)` e também sobre um banco
+com dados "de produção" simulados (atendimentos, metas, feriados, versões v5–v7) — termina sem falhas e sem sujeira.
+Rode **os dois** scripts depois de aplicar a v5 (seção 3.2).
+
+## 3.1 Teste da v5 no banco (`supabase/tests/v5_test.sql`)
+
+Mesmo jeito de usar do `rls_test.sql`: SQL Editor → **New query** → cole **todo** o arquivo → **Run**.
+
+- **Passou:** `Success. No rows returned` (no psql/CLI a última mensagem é `OK [fim] ...`).
+- **Falhou:** erro começando com `FALHA [rótulo]` (SQLSTATE `QA001`) dizendo o que deu errado, por exemplo
+  `FALHA [au4] deveria ter falhado: select public.salvar_ausencia(...)`. Mande a mensagem inteira para quem mantém o sistema.
+- Exige `init + seguranca + v2 + v3 + v4 + v5` **e** o `seed_v5_novidades.sql`; sem eles para no passo 0
+  (`FALHA [0] migration v5 não aplicada` / `FALHA [0] seed_v5_novidades.sql não aplicado`).
+- Tudo entre `begin;` e `rollback;`: **nada fica gravado**, nem quando falha. Usa dados próprios: CRAS/tipos
+  `QA V4 ...`/`QA V5 ...`, usuários `qa.v4.*@teste.invalid` e `qa.v5.*@teste.invalid`, versões fictícias `v906`–`v909`.
+- **Datas:** as regras da v5 dependem de `public.hoje()` (mês encerrado, carência até o dia 5, projeção, alertas). O
+  script troca `public.hoje()` por uma data fixa com `create or replace function` **dentro da transação** — só a sessão do
+  teste enxerga a troca; as outras sessões (o site) continuam com a data real, e o `rollback` devolve a função original.
+  Os cenários usam o calendário de **2082–2084**, idêntico ao de 2026–2028 (ciclo de 28 anos: mesmos dias da semana e anos
+  bissextos). Assim os números do contrato valem (meta 200 com férias 05–09/10 → **154,55**) e o teste **não colide** com
+  feriados, atendimentos, metas ou versões reais, qualquer que seja o dia em que rodar.
+- Usa `ALTER TABLE ... DISABLE TRIGGER` em `atendimentos`, `metas` e `melhoria_eventos` (trava essas tabelas por alguns
+  segundos, até o rollback). **Rode fora do expediente.**
+- Se aparecer um erro que **não** começa com `FALHA` (ex.: `permission denied` ao desligar trigger ou ao apagar em
+  `auth.users`), é limitação de privilégio do SQL Editor, não falha das regras: anote e avise.
+
+| Bloco | O que confere |
+|---|---|
+| A `[anon] [f] [c] [k] [r] [i] [a]` | metas da v4 **só por RPC**: escrita direta recusada (`permission denied`) até para o admin e mesmo sem o trigger; coordenador só o seu CRAS, não a própria meta, não move meta; validações (alvo, indicador, observação, mês); excluir = desativar; `desempenho_diario/horario` no escopo e limite de 366 dias |
+| A `[u] [g]` | índice único/check de dia 1; **perfil com meta não pode ser apagado — nem excluindo o usuário no Auth** (`[u4]`); grants da v4 ajustados |
+| `[fx] [anon] [k] [i]` | auditoria do SQL Editor (`autor null`, motivo `(SQL Editor)`); anon sem nada; **usuário técnico do keepalive**: só `hoje()`, nenhuma linha, toda RPC recusa ou volta vazia; coordenador inativo sem acesso |
+| `[pe]` | `periodo_encerrado`: meta fecha no dia 1; ausência/feriado no dia 5 (carência, testada nos dias 5 e 6) |
+| `[fe]` | feriados: só admin; duplicidade `23505`; por CRAS; meio período; desativar; validações; mês encerrado só com motivo (auditado); `copiar_feriados_ano` só recorrentes, sem duplicar |
+| `[au-a] [au-c] [au-f] [au-k]` | ausências: admin registra (inclusive do coordenador e em mês encerrado com motivo); coordenador **não registra a própria** nem de outro CRAS; **CID/observação em saúde recusadas**; sobreposição; meio período; período cruzando mês encerrado (só dias abertos); funcionário só lê as próprias; outro CRAS isolado |
+| `[m-c] [m-a] [m-f] [ix]` | metas por RPC: **grupo** normalizado, tipo×grupo, duplicidade `23505`, desativar e recriar, mês encerrado (coordenador `42501`, admin só com motivo 10–500 + auditoria antes/depois/autor), **lote tudo-ou-nada** (≤ 500), índice `metas_unica_v5_idx` |
+| `[ag] [ag-rls]` | `auditoria_gestao` imutável (update/delete/truncate recusados); admin vê tudo, coordenador só o seu CRAS, funcionário nada |
+| `[d] [d-f]` | **meta 200 + férias 05–09/10 → 17 de 22 dias, alvo 154,55, "5 dias (Férias)"**; período parcial; feriado geral, por CRAS e meio período; projeção/`em_risco`; licença o mês todo → `sem_dias`; meta por grupo conta o atendimento uma vez; horas |
+| `[rm] [rm-rls] [eq]` | `resumo_mensal`: **2 tipos do mesmo grupo = 1**, **código com zeros à esquerda = mesma família**, sem código usa NIS, sem identificação, marcador, comparativo (mês anterior / ano anterior vazio), **famílias ≤ atendimentos**, escopo por papel; `resumo_mensal_equipe` (servidores, dias, ausências por categoria, meta, correções) |
+| `[al-c] [al-k] [al-1]` | alertas: meta em risco (faltam 80 em 16 dias → 5/dia), dias sem registro (férias/licença fora), correções paradas, sem meta, queda por servidor e por CRAS; dia 1 sem alertas de sequência |
+| `[me-*] [mi]` | melhorias: criação (nome/CRAS copiados), validações, **visibilidade** (recebida: só solicitante, coordenador do CRAS e admin; roteiro: todos), comentários (15 min), máquina de estados com exigências, triagem, publicação atômica de versão, duplicada/recusa/reabrir, redação, **ocultar comentário**, contador/leitura, **reabrir só até 30 dias**, **11ª no dia recusada**, linha do tempo imutável |
+| `[nv]` | novidades: só publicadas, rascunho invisível, pendentes/lidas (idempotente), só admin edita/publica |
+| `[ro/tm] [g]` | `registros_operacao` só admin lê, ninguém grava pela API; marcadores normalizados e só admin; RLS ligada, nada para anon, internas sem execute, RPCs definer/invoker com `search_path` vazio |
+
+**Validação local (28/12/2026)** no PGlite que simula o Supabase (`run_v5.sh`/`qa_v5.mjs`: `init + seguranca + v2 +
+v3 + v4 + v5 + v5 + seed + seed_v5_novidades + seed_v5_novidades`): **45 blocos OK, 185 verificações de recusa, nenhuma
+falha, contagens iguais antes e depois**. Também passa sobre um banco com dados "de produção" simulados (feriados
+reais de 2026/2027 inclusive 25/12 e 21/04, atendimentos de set/2026 a abr/2027, metas, versões v5/v6/v7) — nessas
+condições o script original do backend (datas de 2026/2027 e versão v6) falhava com `feriados_unica_idx`, por isso a
+adaptação. **Mutações de controle** na v5 (todas pegas): sem a regra da própria ausência → `[au4]`; sem o padrão de
+CID → `[au6]`; carência de 10 dias → `[pe2]`; `grant insert, update` em metas → `[f2]`; sem tirar zeros à esquerda →
+`[rm1]`; limite 11/dia → `[me14]`; reabrir em 60 dias → `[me66]`; rascunho em novidades → `[nv3]`; meta nunca
+encerrada → `[fx2]`.
+
+## 3.2 Aplicação da v5 passo a passo (banco real)
+
+Detalhes operacionais em `docs/DEPLOY.md` (item 9) e `docs/BACKUP.md`. Marque ✅ ou ❌.
+
+1. [ ] **Backup ok:** Actions → **Backup** → Run workflow → ✓ verde e artifact `backup-AAAA-MM-DD` listado. Sem isso, pare.
+2. [ ] (Se a v4 ainda não estiver aplicada: aplique a v4, rode o Backup de novo.)
+3. [ ] **Foto "antes"** (SQL Editor), guarde o resultado:
+   ```sql
+   select count(*) metas, coalesce(sum(alvo), 0) soma_alvos, (select count(*) from public.atendimentos) atendimentos,
+          (select count(*) from public.perfis) perfis from public.metas;
+   ```
+4. [ ] **v5:** New query → todo o `supabase/migrations/20261228050000_v5.sql` → Run → `Success`. Rode de novo → `Success` (idempotente).
+5. [ ] **Novidades:** New query → todo o `supabase/seed_v5_novidades.sql` → Run (pode repetir).
+6. [ ] **Dados intactos:** rode de novo a consulta do passo 3 → **mesmos números**. E:
+   ```sql
+   select count(*) filter (where not ativo) inativas, count(*) filter (where grupo is not null) com_grupo from public.metas; -- 0 e 0
+   select count(*) from public.auditoria_gestao;  -- 0 (a migration não alterou nenhuma linha)
+   ```
+7. [ ] **Testes do banco:** `supabase/tests/rls_test.sql` e `supabase/tests/v5_test.sql` → os dois `Success` (fora do expediente).
+8. [ ] **Front v5 logo em seguida** (push na `main` ou Actions → Deploy GitHub Pages). Entre os passos 4 e 8, salvar meta
+   pelo site antigo dá erro de permissão — **é esperado** e não afeta dados (cenário V5-1 abaixo).
+9. [ ] Usuário técnico do keepalive configurado (DEPLOY.md, Parte 4) e Actions → **Keepalive** → ✓ verde.
+
+## 3.3 Roteiro de aceitação manual da v5 por papel
+
+Usuários da seção 5.0 (**A** admin, **C1** coordenador do CRAS I, **F1** funcionário do CRAS I, **F2** funcionário do CRAS II)
+e, se possível, **C2** (coordenador do CRAS II). Uma janela anônima por usuário; dois temas; no fim, o celular.
+
+> **Atenção, produção:** na v5 nada se apaga — auditoria, melhorias e linhas do tempo são permanentes e "excluir" é
+> desativar. Faça o roteiro com usuários de teste (nome começando com "TESTE QA"), escreva "Teste de aceitação QA" nos
+> motivos e títulos, e no fim **desative** metas/ausências/feriados de teste e **recuse** as melhorias de teste.
+
+### 3.3.0 Transição (logo após aplicar a v5)
+1. [ ] **V5-1 Site v4 após a v5:** com o site antigo ainda no ar, tente salvar/editar/excluir uma meta → aparece erro
+   (sem permissão) e nada muda. Depois de publicar o front v5, as metas antigas aparecem iguais (alvos, meses, observações).
+
+### 3.3.1 Admin (A)
+1. [ ] **V5-2 Meta ajustada por férias:** meta de **200** atendimentos em **out/2026** para um servidor de teste do CRAS I
+   (out/2026 está encerrado → o sistema pede **motivo**). Registre **férias 05–09/10/2026** para ele (também pede motivo).
+   Na Gestão, período out/2026: meta ajustada **≈ 154,5** (banco: 154,55 = 200 × 17 ÷ 22) e ausências "**5 dias (Férias)**".
+   Se o feriado de 12/10 estiver cadastrado, o esperado é 200 × 16 ÷ 21 = **152,38** (o feriado também desconta).
+2. [ ] **V5-4 Mês encerrado:** editar uma meta ou ausência de mês encerrado → sem motivo (ou com menos de 10 caracteres)
+   o sistema recusa: "Informe o motivo (10 a 500 caracteres) para alterar dados de mês encerrado."; com motivo, salva e o
+   **histórico** da meta mostra antes/depois, autor, data e motivo.
+3. [ ] Feriados (Administração → Feriados): cadastrar, repetir a mesma data → "Já existe feriado nesta data para este CRAS.";
+   feriado só do CRAS I; meio período; "Copiar do ano anterior" traz só os recorrentes e não duplica ao repetir.
+4. [ ] **V5-5 Meta por grupo:** criar meta "Atendimentos" de um **grupo** (ex.: INCLUSÃO) → aparece em linha própria; um
+   atendimento com 2 tipos do mesmo grupo conta **1**; tentar tipo **e** grupo → "Escolha um tipo OU um grupo, não os dois.".
+5. [ ] Tipos de atendimento → marcadores (ex.: BPC, TSEE): gravam em maiúsculas, sem repetição, no máximo 10.
+6. [ ] **V5-6 Relatório mensal** (Gestão → Relatório mensal) num mês com dados de teste no CRAS I: atendimento 1 com código
+   familiar `00012345` e **2 tipos do mesmo grupo**; atendimento 2 com código `12345`; atendimento 3 sem código. Esperado:
+   no grupo o atendimento 1 conta **1**; `00012345` e `12345` são a **mesma família**; **famílias ≤ atendimentos** em todas
+   as linhas; num mês cujo **mês anterior não tem dados**, o comparativo mostra "**—**" (sem variação inventada). CSV com os
+   mesmos números; impressão sem menus.
+7. [ ] **V5-7 Alertas** ("Precisa de atenção"): servidor com meta e sem registro há 2+ dias úteis aparece; servidor de
+   férias/licença **não** aparece; correção pendente há mais de 2 dias úteis aparece por CRAS; servidor sem meta no mês
+   aparece em "sem meta". Sem nada → "Nada exige atenção agora.".
+8. [ ] **V5-8 Melhorias (triagem):** ver a solicitação de F1 → pedir informação (exige pergunta) → planejar (exige previsão e
+   prioridade) → em desenvolvimento → em testes (exige "como testar") → publicar versão com ela → **entregue**.
+   **Ocultar** um comentário com dado pessoal (motivo 5–300) → o texto some para todos e a linha do tempo mantém o registro.
+   Recusar (exige justificativa), marcar duplicada (exige a original) e reabrir.
+9. [ ] **V5-9 Novidades:** Administração → Versões: criar rascunho (não aparece para F1), publicar → F1 vê o aviso uma vez;
+   número repetido → "Já existe esta versão.".
+10. [ ] Administração → "Último backup": data/hora e tamanho; aviso se o último backup ok tiver mais de 8 dias.
+11. [ ] **V5-11 Excluir usuário com meta:** Supabase → Authentication → Users → excluir um usuário de teste **que tem meta**
+    → o Supabase mostra erro ("Database error deleting user") e o usuário, o perfil e a meta continuam. O caminho certo é
+    **desativar** o perfil na Administração.
+
+### 3.3.2 Coordenador (C1)
+1. [ ] **V5-3 Ausências:** registrar ausência de F1 → ok. Tentar **a própria** → "A sua própria ausência deve ser registrada
+   pelo administrador."; tentar de **F2** (outro CRAS) → não aparece na lista (e o banco recusa: "Só é possível registrar
+   ausências de servidores do seu CRAS."). Categoria **Saúde** com observação → "Não informe diagnóstico ou CID: para
+   atestado, deixe a observação em branco."; observação com "CID F32" ou "J45.0" em outra categoria → mesma recusa.
+2. [ ] **Mês encerrado:** até o **dia 5** ainda registra/cancela ausência do mês anterior; a partir do **dia 6** →
+   "Mês encerrado: somente o administrador pode alterar, informando o motivo." Metas do mês anterior já fecham no **dia 1**.
+3. [ ] Metas: cria/edita/desativa para F1; não vê a própria; "copiar do mês anterior" e "aplicar a todos do CRAS" gravam
+   tudo ou nada.
+4. [ ] Relatório mensal e alertas só do CRAS I (sem opção de outro CRAS); C2 não vê nada do CRAS I.
+5. [ ] Melhorias: vê as do CRAS I ainda "recebidas" e comenta; vê o roteiro de todos.
+
+### 3.3.3 Funcionário (F1, F2)
+1. [ ] Sem menu Gestão (`#/gestao*` redireciona). "Minha meta" mostra a meta **ajustada** pelas próprias ausências e feriados.
+2. [ ] **V5-8 Melhorias:** F1 cria solicitação (aviso "Não escreva nome, NIS, CPF ou endereço de famílias."); prazo no passado
+   recusado; urgente exige justificativa. **F2 não vê** a solicitação enquanto recebida/em análise; vê quando entra no
+   **roteiro** (planejada em diante), mas **não comenta** nela. F1 corrige o próprio comentário só nos primeiros 15 min.
+   Depois de entregue, F1 pode **reabrir em até 30 dias** com comentário ("não atendeu"); depois disso, recusado (coberto
+   pelo `v5_test.sql` `[me-30]`). A **11ª solicitação no mesmo dia** → "Limite de 10 solicitações por dia atingido."
+   (prefira confiar no `[me-lim]` do teste SQL: no manual ficam 10 solicitações permanentes para recusar).
+3. [ ] **V5-9 Novidades:** aviso "Novidades da versão X" aparece uma vez após o login; "ver" ou "dispensar" não mostra de novo.
+4. [ ] Melhorias e Novidades no celular (lista, detalhe, linha do tempo).
+
+### 3.3.4 Keepalive (técnico)
+1. [ ] **V5-10:** Actions → Keepalive → ✓ verde. O usuário técnico (perfil inativo, sem CRAS) **só** consegue `rpc/hoje`:
+   qualquer `select` volta `[]` e qualquer outra RPC recusa ("Perfil inexistente ou inativo."). Coberto pelo
+   `v5_test.sql` `[k]`; não é preciso testar com a senha real fora do GitHub.
+
+### 3.3.5 O que muda nos roteiros anteriores
+- 3A.4 item 3 / 3A.3 item 11: a meta proporcional agora desconta feriados e ausências (nota "ainda não são descontados" sai).
+- 3A.5 item 4: "Excluir" meta passa a **desativar** (some da lista, fica no histórico). Item 8: pelo console, `insert`/`update`/
+  `delete` direto em `metas` agora dá `permission denied` para todos; as mensagens em português vêm das RPCs.
+
+## 3.4 Versão 5.1 — cadastro de usuários pelo app e troca obrigatória de senha
+
+### 3.4.0 Teste do banco (`supabase/tests/v5_1_test.sql`)
+Mesmo uso dos anteriores (SQL Editor → cole todo o arquivo → Run → `Success`; falha = `FALHA [rótulo]`, SQLSTATE `QA001`).
+Exige `init … v5` + `20261228060000_v5_1.sql`; tudo em `begin … rollback`. Cria sessões fictícias em `auth.sessions`/
+`auth.refresh_tokens` (desfeitas no rollback); se o banco não deixar, essa parte vira aviso.
+
+**Validação local (28/12/2026, passada final)** no PGlite do scratchpad (`run_v5_1.sh`: `init + seguranca + v2 + v3 + v4 + v5 +
+seed + seed_v5_novidades + v5_1 + v5_1`, a v5.1 aplicada **duas vezes**): `rls_test.sql`, `v5_test.sql` e `v5_1_test.sql`
+terminam **sem falhas e sem sujeira** (contagens iguais antes e depois).
+
+### 3.4.1 Aplicação (banco real) — detalhes em `docs/DEPLOY.md` 1.2.1
+1. [ ] **Backup ok** (Actions → Backup → ✓). Sem isso, pare.
+2. [ ] SQL Editor → todo o `20261228060000_v5_1.sql` → Run → `Success`; rode de novo → `Success` (idempotente).
+3. [ ] Conferência: `select count(*) filter (where trocar_senha) from public.perfis;` → **0** (ninguém fica bloqueado).
+4. [ ] `rls_test.sql`, `v5_test.sql` e `v5_1_test.sql` → `Success` (fora do expediente).
+5. [ ] Edge Function `admin-usuarios` publicada com **Verify JWT ligado** e segredo `SITE_ORIGINS` com o endereço exato do site
+   (com `https://`, sem barra final). Depois, publicar o front v5.1.
+
+### 3.4.2 Transição (banco sem a v5.1 / função não publicada)
+1. [ ] **V51-0a Site v5.1 com banco ainda sem a v5.1:** login de A, C1 e F1 funciona normalmente (o app repete a leitura do
+   perfil sem a coluna `trocar_senha`); ninguém vê a tela "Defina sua nova senha".
+2. [ ] **V51-0b Função não publicada** (ou `SITE_ORIGINS` faltando/errado): Administração → Usuários → Novo usuário → Criar →
+   aparece "O cadastro pelo aplicativo ainda não foi ativado. Veja docs/DEPLOY.md (1.2.1)." e **nenhum** usuário é criado
+   (confira em Authentication → Users). O navegador não mostra o texto exato da função porque a resposta sem CORS é
+   bloqueada; o motivo fica em Edge Functions → admin-usuarios → Logs (ver pendência P30).
+
+### 3.4.3 Admin (A)
+1. [ ] **V51-1 Novo usuário:** Administração → Usuários → **Novo usuário** → nome, e-mail novo, telefone, @usuário, papel
+   Funcionário, CRAS I → **Criar usuário**. Aparece o diálogo "Usuário criado: senha provisória" com a senha (14 caracteres,
+   sem I/O/l/0/1), botão **Copiar senha** e o aviso "ela não será exibida de novo". **Esc não fecha** o diálogo; só
+   "Já anotei, fechar". Fechado, a senha não aparece mais em lugar nenhum (recarregue a página para conferir).
+2. [ ] O novo usuário aparece na lista com o papel, o CRAS, o telefone e o @ informados.
+3. [ ] **V51-2 Validações** (sem chamar o servidor): nome com 2 letras → "O nome deve ter de 3 a 120 caracteres."; e-mail
+   inválido → "E-mail inválido."; telefone com 9 dígitos → mensagem de DDD + número; @ com maiúscula/espaço é normalizado;
+   papel Funcionário/Coordenador sem CRAS → "Informe o CRAS do usuário."; papel Administrador sem CRAS → aceito. O foco vai
+   para o primeiro campo com erro e o leitor de tela lê o erro do campo.
+4. [ ] **V51-3 Duplicados:** repetir o mesmo e-mail → "Já existe um usuário com este e-mail."; repetir o mesmo @ com outro
+   e-mail → "Este nome de usuário já está em uso." — e nenhum usuário "pela metade" fica em Authentication → Users.
+5. [ ] **V51-4 Gerar nova senha provisória** (cartão de um usuário ativo) → diálogo de confirmação ("…todas as sessões
+   abertas dessa pessoa serão encerradas…") → **Gerar nova senha** → diálogo com a nova senha. Com esse usuário logado em
+   outro navegador: em até alguns minutos (ou ao navegar) ele é desconectado; ao entrar com a senha nova cai na troca obrigatória.
+6. [ ] O botão "Gerar nova senha provisória" **não** aparece no próprio cartão do admin nem em usuários inativos.
+7. [ ] **V51-5 Auditoria:** SQL Editor → `select acao, detalhes, em from public.auditoria_usuarios order by em desc limit 5;`
+   → linhas `criar`/`redefinir_senha` com papel/CRAS/sessões, **sem senha e sem e-mail**.
+8. [ ] **V51-6 Admin com senha provisória:** crie um usuário com papel **Administrador** e entre com ele: a tela "Defina sua
+   nova senha" aparece antes de tudo (ele ainda não consegue gerenciar usuários; o servidor também recusa com
+   "Defina sua nova senha antes de gerenciar usuários.").
+
+### 3.4.4 Usuário novo (qualquer papel — use o criado em V51-1)
+1. [ ] **V51-7 Bloqueio:** login com a senha provisória → só a tela **"Defina sua nova senha"** (com o nome da pessoa). Trocar
+   o endereço para `#/novo`, `#/gestao`, `#/admin`, `#/melhorias` → continua na mesma tela. Botão **Sair** funciona.
+2. [ ] Requisitos ao vivo (8+ caracteres, uma letra, um número, confirmação igual) marcados ✓ conforme digita.
+   Confirmação diferente → "A confirmação não confere com a nova senha."; repetir a senha provisória → "A nova senha deve
+   ser diferente da atual.".
+3. [ ] Senha válida → entra direto no app (Novo atendimento), sem recarregar. Sair e entrar de novo com a nova senha → não
+   pede troca. A senha provisória não funciona mais.
+4. [ ] **V51-8 Esqueci a senha com senha provisória pendente:** "Esqueci minha senha" → link do e-mail → "Criar nova senha"
+   → salvar → entra no app **sem** a tela de troca obrigatória (a página chama `senha_trocada`).
+5. [ ] **V51-9 Pular a troca pelo console** (opcional, técnico): logado com a senha provisória, no console
+   `await supabase.rpc('senha_trocada')` (ou `update` em `perfis.trocar_senha`) → recusado ("Defina uma nova senha antes de
+   continuar." / "Somente administradores podem alterar a exigência de troca de senha."). Coberto pelo `v5_1_test.sql`.
+
+### 3.4.5 Coordenador (C1) e funcionário (F1)
+1. [ ] Sem botão "Novo usuário" nem Administração no menu (rota `#/admin` redireciona).
+2. [ ] Chamar a função pelo console com a sessão de C1 (`supabase.functions.invoke('admin-usuarios', {body:{acao:'criar', …}})`)
+   → 403 "Somente administradores ativos podem gerenciar usuários.". Opcional (técnico).
+
+## 3.5 Passada final do frontend v5/v5.1 (contrato cliente × servidor)
+
+Conferido em 28/12/2026 contra `ARQUITETURA.md` 11–12, `docs/GESTAO_REQUISITOS.md`, `20261228050000_v5.sql`,
+`20261228060000_v5_1.sql` e `supabase/functions/admin-usuarios/index.ts`:
+
+- **RPCs:** as 37 chamadas `.rpc()` do front (gestão, metas, ausências, feriados, relatório mensal, alertas, melhorias,
+  novidades, `senha_trocada`) e as 2 da Edge Function batem em nome e parâmetros com as migrations — agora garantido por
+  `web/tests/contratoRpc.test.ts` (falha se alguém renomear/acrescentar parâmetro de um lado só).
+- **Retornos:** colunas de `dias_disponiveis`, `desempenho_metas` (inclui `dias_uteis_mes`), `resumo_mensal`,
+  `resumo_mensal_equipe`, `alertas_gestao` (chaves de `detalhe`: `faltam/dias_restantes/por_dia`, `desde/dias`,
+  `taxa_recente/taxa_base`, `mais_antiga`, `mes`), `criar_melhoria` (`id, numero`), `contador_melhorias`,
+  `novidades_pendentes` e os `select` de `melhorias`/`melhoria_eventos`/`versoes`/`registros_operacao` conferem com os tipos.
+  Valores de `status`, `tipo` de alerta, categorias de ausência e estados de melhoria idênticos.
+- **Edge Function:** corpo `{acao, nome, email, telefone, usuario, papel, cras_id}` / `{acao, user_id}` (campos extras são
+  recusados pela função — o front não envia nenhum); respostas `{id, senha_provisoria}` / `{senha_provisoria,
+  sessoes_encerradas}`; erros `{erro}` exibidos como vieram. A validação do formulário espelha a da função (o telefone e o @
+  da tela são um pouco mais rígidos, como no perfil — P20).
+- **Banco antigo:** sem a v5, Gestão/Relatório mensal/Melhorias mostram "O banco de dados ainda não foi atualizado para a
+  versão 5. Avise o administrador." (a página não quebra); "Minha meta", contador de Melhorias e aviso de Novidades ficam
+  ocultos. Sem a v5.1, o perfil é lido sem `trocar_senha` (= false).
+
+Roteiro manual extra (A, C1, F1):
+1. [ ] **V5F-1 Datas de registros da noite:** crie uma melhoria **depois das 21h** (Fortaleza). A lista, o detalhe ("Enviada
+   por … em dd/mm/aaaa") e o CSV do roteiro mostram **o dia de hoje**, não o de amanhã. O mesmo vale para "Publicada em" de
+   uma versão publicada à noite (bug B5-1, corrigido).
+2. [ ] **V5F-2 Coordenador comenta no roteiro:** C2 (CRAS II) abre um item **Planejado** pedido por F1 (CRAS I) → o campo
+   "Comentário" aparece e o comentário é gravado (o servidor sempre permitiu; a tela escondia — bug B5-2, corrigido). F2 vê o
+   mesmo item, **sem** campo de comentário.
+3. [ ] **V5F-3 CSV anti-fórmula:** um tipo com marcador e uma melhoria com título `=1+1` → exportar Por tipo / Relatório
+   mensal / Roteiro (CSV) e abrir no Excel: aparece o texto `'=1+1` (ou `=1+1` como texto), nunca o resultado 2.
+4. [ ] **V5F-4 Teclado e leitor de tela:** Gestão e Administração navegáveis por Tab (abas com `role="tab"`, ver P5);
+   diálogos (confirmar senha, senha provisória, motivo de mês encerrado) prendem o foco e voltam ao botão de origem.
 
 ## 3A. Roteiro de aceitação manual da v4 — Gestão: metas, desempenho e relatórios
 
@@ -455,6 +724,15 @@ texto, e a Administração (usuários, CRAS e tipos).
 
 ## 6. Bugs e observações
 
+### v5/v5.1 — corrigidos pelo QA (passada final do frontend, 28/12/2026)
+
+| # | Arquivo | Problema | Correção |
+|---|---|---|---|
+| B5-1 | `web/src/lib/datas.ts` (`formatarData`) | Timestamps (`created_at`, `entregue_em`, `publicada_em`) eram formatados recortando os 10 primeiros caracteres, ou seja, a data **em UTC**: melhoria criada ou versão publicada depois das 21h em Fortaleza aparecia com o **dia seguinte** na lista, no detalhe, em Novidades, em Versões e no CSV do roteiro. | Data pura (`AAAA-MM-DD`) continua sem conversão; timestamp com hora usa a data **local** (como `formatarDataHora`). Testes em `tests/datas.test.ts`. |
+| B5-2 | `web/src/pages/MelhoriaDetalhe.tsx` | Coordenador só via o campo de comentário nas solicitações do **próprio** CRAS; `comentar_melhoria` (e o requisito M-I5) permite comentar também nos itens do **roteiro** de qualquer CRAS. | Regra única `podeComentarMelhoria` em `lib/melhorias.ts`, espelho do servidor. Testes em `src/lib/v5.test.ts`. |
+| B5-3 | `web/src/lib/csv.ts` (`celulaCSV`) | A neutralização anti-fórmula só valia para valores `string`: uma **lista** (ex.: marcadores `['=CMD()']`) ou objeto virava texto começando com `=`/`+`/`-`/`@` **sem** o prefixo `'`. | Só números/booleanos ficam sem prefixo; listas e objetos são tratados como texto. Testes em `tests/csv.test.ts`. |
+| B5-4 | (testes) | Não havia verificação automática dos nomes/parâmetros das RPCs contra as migrations nem das mensagens de banco antigo. | `tests/contratoRpc.test.ts` (análise estática das 37 chamadas do front + 2 da Edge Function) e `tests/v5Erros.test.ts`. |
+
 ### v3 — corrigidos pelo QA
 
 | # | Arquivo | Problema | Correção |
@@ -514,6 +792,17 @@ Todos os textos passam de 4,5:1. O âmbar do foco sozinho tem 2,0:1 no tema clar
 | P19 | `web/src/components/Cronometro.tsx` | "iniciado às HH:MM" usa o fuso do aparelho; as pausas usam sempre o horário de Fortaleza. Só difere em aparelho com fuso diferente de UTC−3. | Info |
 | P20 | `web/src/lib/validacao.ts` × `v3.sql` | A tela conta letras de qualquer alfabeto; o banco conta só letras latinas (A–Z e acentuadas). Um nome com menos de 3 letras latinas (ex.: grego) passa na tela e o banco recusa com a mesma mensagem. A regra "Use só letras, espaços, apóstrofo, hífen ou ponto" é só da tela (mais rígida que o banco, coerente). Telefone do perfil também é mais rígido na tela (DDD sem 0; celular com 9). | Info |
 | P21 | `ARQUITETURA.md` 9.3 — dono: backend/segurança | O contrato ainda diz "autenticado ativo LÊ qualquer avatar"; a v3.sql agora restringe (própria / CRAS do coordenador / admin) e só aceita `<uid>/avatar.jpg\|png\|webp`. O app atual só mostra a foto do próprio usuário e as da Administração, então funciona; se no futuro aparecerem fotos de colegas para funcionário, elas cairão nas iniciais. Atualizar o contrato. | Info |
+| ~~P22~~ | `web/src/pages/Gestao*.tsx`, `Gestao.test.tsx` | **Resolvido (28/12/2026, passada final):** integração da v5 concluída; `Gestao.test.tsx` verde, suíte inteira 42 arquivos / 452 testes e build ok. | — |
+| ~~P23~~ | `web/src/lib/v5.test.ts`, `src/pages/RelatorioMensal.test.tsx`, `src/pages/Melhorias.test.tsx` | **Resolvido:** relatório mensal, melhorias (transições, roteiro, reabrir, comentar) e indicadores cobertos; contrato das RPCs em `tests/contratoRpc.test.ts`. | — |
+| P24 | `docs/DEPLOY.md` item 9 — dono: segurança | A conferência pós-v5 cita só o `rls_test.sql`; incluir o `supabase/tests/v5_test.sql` (seção 3.2, passo 7). | Baixa |
+| P25 | `supabase/tests/v5_test.sql` | Validado no PGlite (superusuário). No Supabase o SQL Editor roda como `postgres` (não superusuário): desligar trigger (dono da tabela) e inserir/apagar em `auth.users` funcionam no `rls_test.sql`, mas a 1ª execução real deve confirmar. Erro que não começa com `FALHA` = privilégio, não regra. | Info |
+| P26 | v5 — `dias_disponiveis` | Usa o CRAS **atual** do servidor (sem histórico de lotação): quem muda de CRAS leva feriados do CRAS novo para meses passados (limitação documentada no contrato 11.2). | Info |
+| P27 | Cenário 154,5 | O número do critério supõe out/2026 **sem** feriado cadastrado; com 12/10 cadastrado o correto é 152,38 (roteiro 3.3.1, item 1). | Info |
+| P28 | `ARQUITETURA.md` 11.6 — dono: arquiteto | `redigir_melhoria` no código tem 2 parâmetros a mais, opcionais (`p_justificativa_urgencia`, `p_motivo_prazo`, default null): compatível com o contrato, mas o contrato deve citá-los. Demais assinaturas e todas as mensagens de erro da seção 11 conferem com a `v5.sql`. | Info |
+| P29 | `20261228050000_v5.sql` (`mudar_estado_melhoria`) — dono: backend | Planejar **sem prioridade final** (mas com previsão) devolve "Informe a versão ou o mês previsto." — mensagem enganosa. A tela valida antes ("Informe a prioridade final."), então só aparece por chamada direta à API. Sugestão (migration futura): mensagem própria para prioridade. | Info |
+| P30 | `docs/DEPLOY.md` 1.2.1 × `admin-usuarios` — dono: segurança | Com `SITE_ORIGINS` ausente ou sem o endereço do site, a função responde **sem cabeçalhos CORS**; o navegador bloqueia a resposta e o app mostra "O cadastro pelo aplicativo ainda não foi ativado…" — as mensagens "Função não configurada…"/"Origem não permitida." citadas no DEPLOY só aparecem nos Logs da função (ou via curl). Ajustar o texto do DEPLOY (o comportamento é seguro). | Baixa |
+| P31 | `web/src/pages/RedefinirSenha.tsx` | Pelo link "Esqueci minha senha" a nova senha exige só 8 caracteres; na tela obrigatória da v5.1 exige também letra e número. Os dois atendem ao contrato (mín. 8); o banco aceita ambos. Unificar se quiser a mesma regra. | Info |
+| P32 | `web/src/lib/dadosGestao.ts` (`buscarDesempenhoMetas`) | Paginação com `.range()` sem `.order()` (as outras RPCs paginadas ordenam). Só importa acima de 1.000 linhas (metas × meses no período); a ordem da função é estável na prática. Acrescentar `.order('mes').order('meta_id')` numa próxima versão. | Info |
 | P12 | `web/src/components/Saudacao.tsx` | A saudação é calculada ao abrir a página. Quem deixa a página aberta de 11h50 até 12h10 continua vendo "Bom dia" até navegar. Entre 0h e 4h59 a saudação é "Boa noite" (escolha intencional para a madrugada). | Info |
 | P13 | `web/src/components/BotaoTema.tsx` | O tema só acompanha mudanças do sistema **ao vivo** enquanto há um botão de tema na tela, ou seja, depois do login. Na tela de login, a mudança vale ao recarregar. | Info |
 | P14 | `web/src/components/Layout.tsx` | A gaveta do celular não prende o foco (Tab pode sair dela para o conteúdo atrás do véu). Esc e o foco inicial funcionam. | Baixa |

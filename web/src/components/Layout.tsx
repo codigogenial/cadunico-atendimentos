@@ -7,12 +7,16 @@ import { hojeISO } from '../lib/datas';
 import BotaoTema from './BotaoTema';
 import CartaoPerfil from './CartaoPerfil';
 import Avatar from './Avatar';
+import AvisoNovidades from './AvisoNovidades';
+import { EVENTO_CONTADOR_MELHORIAS, obterContador } from '../lib/contadorMelhorias';
 import {
   IconeAlvo,
   IconeCaixa,
   IconeChave,
   IconeCorrecao,
   IconeEngrenagem,
+  IconeEstrela,
+  IconeLampada,
   IconeFechar,
   IconeGrafico,
   IconeLista,
@@ -50,6 +54,33 @@ function usePendentes(ativo: boolean): number {
   }, [ativo, pathname, versao]);
 
   return ativo ? total : 0;
+}
+
+/**
+ * Contador do menu Melhorias (nao_lidas + recebidas): consultado no login e a cada troca de rota,
+ * com cache de 60 s em lib/melhorias (sem polling contínuo). Ações locais invalidam o cache.
+ */
+function useContadorMelhorias(usuarioId: string | null | undefined): number {
+  const { pathname } = useLocation();
+  const [total, setTotal] = useState(0);
+  const [versao, setVersao] = useState(0);
+
+  useEffect(() => {
+    const aoMudar = () => setVersao((v) => v + 1);
+    window.addEventListener(EVENTO_CONTADOR_MELHORIAS, aoMudar);
+    return () => window.removeEventListener(EVENTO_CONTADOR_MELHORIAS, aoMudar);
+  }, []);
+
+  useEffect(() => {
+    if (!usuarioId) return;
+    let vivo = true;
+    obterContador().then((n) => vivo && setTotal(n));
+    return () => {
+      vivo = false;
+    };
+  }, [usuarioId, pathname, versao]);
+
+  return total;
 }
 
 /** Resumo do dia do usuário (quantidade e tempo). Atualiza ao navegar e ao salvar atendimento. */
@@ -104,6 +135,7 @@ export default function Layout() {
   const admin = ehAdmin(perfil);
   const pendentes = usePendentes(admin);
   const resumo = useResumoDoDia(perfil?.id);
+  const contadorMelhorias = useContadorMelhorias(perfil?.id);
   const { pathname } = useLocation();
   const [gavetaAberta, setGavetaAberta] = useState(false);
   const [recolhida, setRecolhida] = useState<boolean>(() => {
@@ -209,6 +241,22 @@ export default function Layout() {
                 Correções
               </ItemMenu>
             )}
+            <ItemMenu
+              to="/melhorias"
+              icone={<IconeLampada />}
+              onClick={fecharGaveta}
+              extra={
+                contadorMelhorias > 0 ? (
+                  <span className="contador">
+                    {contadorMelhorias > 99 ? '99+' : contadorMelhorias}
+                    <span className="sr-only"> {contadorMelhorias === 1 ? 'novidade na sua lista' : 'novidades na sua lista'}</span>
+                  </span>
+                ) : undefined
+              }
+            >
+              Melhorias
+            </ItemMenu>
+            <ItemMenu to="/novidades" icone={<IconeEstrela />} onClick={fecharGaveta}>Novidades</ItemMenu>
             {admin && <ItemMenu to="/admin" icone={<IconeEngrenagem />} onClick={fecharGaveta}>Administração</ItemMenu>}
           </nav>
 
@@ -268,6 +316,7 @@ export default function Layout() {
                   <Link to="/perfil" className="aviso-perfil-link">Ir para Meu perfil</Link>
                 </div>
               )}
+              <AvisoNovidades usuarioId={perfil?.id} />
               <Outlet />
             </main>
             <aside className="coluna-perfil" aria-label="Seu perfil e resumo do dia">
