@@ -89,7 +89,11 @@ select format('authenticated executa função interna %s', p.oid::regprocedure)
                       '_melhoria_visivel', '_meu_nome', '_mudancas_validas',
                       'v5_antes_gravar', 'v5_antes_gravar_autor', 'historico_sem_truncate',
                       'tipos_normaliza_marcadores', 'auditoria_gestao_registrar',
-                      'auditoria_gestao_imutavel', 'melhoria_eventos_imutavel')
+                      'auditoria_gestao_imutavel', 'melhoria_eventos_imutavel',
+                      -- v5.1 (internas e só-service_role; ausentes num backup anterior à v5.1 = ignoradas)
+                      '_marca_senha', '_senha_provisoria_vigente', '_admin_usuario_exige_autor',
+                      'admin_usuario_concluir_cadastro', 'admin_usuario_concluir_redefinicao',
+                      'auditoria_usuarios_imutavel')
         -- qualquer função de trigger do public também não deve ser executável pela API
         or p.prorettype = 'trigger'::regtype)
    and exists (select 1 from pg_roles where rolname = 'authenticated')
@@ -126,6 +130,26 @@ select format('authenticated tem %s em public.metas (escrita só por RPC desde a
    and exists (select 1 from pg_roles where rolname = 'authenticated')
    and to_regclass('public.metas') is not null
    and has_table_privilege('authenticated', to_regclass('public.metas'), pr.priv);
+
+-- 5c. v5.1: auditoria de usuários imutável e marcas de senha provisória sem acesso pela API
+--     (só quando a v5.1 já estava aplicada no backup).
+insert into _falhas (item)
+select format('trigger ausente: %s em auditoria_usuarios', x.tg)
+  from (values ('auditoria_usuarios_imutavel'), ('auditoria_usuarios_sem_truncate')) as x(tg)
+ where to_regclass('public.auditoria_usuarios') is not null
+   and not exists (select 1 from pg_trigger t where t.tgrelid = to_regclass('public.auditoria_usuarios')
+                      and t.tgname = x.tg and not t.tgisinternal);
+
+insert into _falhas (item)
+select format('authenticated tem %s em %s', pr.priv, pr.tb)
+  from (values ('public.auditoria_usuarios', 'INSERT'), ('public.auditoria_usuarios', 'UPDATE'),
+               ('public.auditoria_usuarios', 'DELETE'), ('public.auditoria_usuarios', 'TRUNCATE'),
+               ('public.senhas_provisorias', 'SELECT'), ('public.senhas_provisorias', 'INSERT'),
+               ('public.senhas_provisorias', 'UPDATE'), ('public.senhas_provisorias', 'DELETE')) as pr(tb, priv)
+ where to_regclass(pr.tb) is not null
+   and exists (select 1 from pg_roles where rolname = 'authenticated')
+   and has_table_privilege('authenticated', to_regclass(pr.tb), pr.priv)
+ order by 1;
 
 -- 6. Triggers em auth/storage e políticas do Storage recriados (auth_storage.sql).
 insert into _falhas (item)

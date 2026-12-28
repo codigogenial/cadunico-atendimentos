@@ -288,11 +288,18 @@ backup e ~1 hora. Se possível, peça ajuda a alguém de TI.
    botão **Download raw file**) e coloque dentro da pasta `backup-AAAA-MM-DD`.
    - Ele **impede uma falha de segurança**: sem ele, o Supabase novo daria a qualquer pessoa
      com a chave pública do site permissão para executar funções internas do sistema.
-6. No PowerShell, dentro da pasta `backup-AAAA-MM-DD`, rode (uma linha só; troque a
-   connection string):
+6. No PowerShell, dentro da pasta `backup-AAAA-MM-DD`, primeiro tire do `roles.sql` as linhas
+   `ALTER ROLE ... SET ...` (configurações que só superusuário define; sem elas a restauração
+   falha com "permission denied for parameter ..."; não são dados nem permissões):
 
    ```powershell
-   & "C:\Program Files\PostgreSQL\17\bin\psql.exe" --single-transaction -v ON_ERROR_STOP=1 -f pre_restauracao.sql -f roles.sql -f schema.sql -c "SET session_replication_role = replica" -f data.sql -c "SET session_replication_role = DEFAULT" -f auth_storage.sql "postgresql://postgres.NOVOREF:SENHA@aws-0-sa-east-1.pooler.supabase.com:5432/postgres"
+   Get-Content roles.sql | Where-Object { $_ -notmatch '^\s*ALTER ROLE .* SET ' } | Set-Content -Encoding utf8 roles_filtrado.sql
+   ```
+
+   Depois rode (uma linha só; troque a connection string):
+
+   ```powershell
+   & "C:\Program Files\PostgreSQL\17\bin\psql.exe" --single-transaction -v ON_ERROR_STOP=1 -f pre_restauracao.sql -f roles_filtrado.sql -f schema.sql -c "SET session_replication_role = replica" -f data.sql -c "SET session_replication_role = DEFAULT" -f auth_storage.sql "postgresql://postgres.NOVOREF:SENHA@aws-0-sa-east-1.pooler.supabase.com:5432/postgres"
    ```
 
    Se der erro, **nada é gravado** (é tudo ou nada). Anote a mensagem e peça ajuda.

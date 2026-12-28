@@ -103,9 +103,21 @@ psql_local() {
 }
 
 # 4. Restauração (procedimento oficial + pré e pós do projeto), numa única transação.
+# roles.sql do Supabase hospedado traz "ALTER ROLE ... SET <parâmetro>" (ex.: log_min_messages,
+# statement_timeout) que só superusuário pode definir; o role postgres do Supabase não é
+# superusuário, então essas linhas abortariam a restauração. São configurações de sessão
+# por papel, sem dados nem privilégios: ficam de fora (os papéis padrão já vêm configurados
+# pelo próprio Supabase). Mostramos só os nomes dos parâmetros ignorados.
+grep -Eiv '^[[:space:]]*ALTER ROLE .* SET ' "$PASTA/roles.sql" >"$PASTA/roles_filtrado.sql" || true
+ignoradas="$(grep -Eic '^[[:space:]]*ALTER ROLE .* SET ' "$PASTA/roles.sql" || true)"
+if [[ "${ignoradas:-0}" -gt 0 ]]; then
+  params="$(grep -Eio '^[[:space:]]*ALTER ROLE .* SET "?[a-z_.]+' "$PASTA/roles.sql" \
+            | grep -Eio '[a-z_.]+$' | sort -u | tr '\n' ' ')"
+  aviso "Ignoradas $ignoradas configuração(ões) de papel que exigem superusuário: $params"
+fi
 info "Restaurando..."
 if ! cat "$DIR_SCRIPTS/pre_restauracao.sql" \
-         "$PASTA/roles.sql" \
+         "$PASTA/roles_filtrado.sql" \
          "$PASTA/schema.sql" \
          <(printf '\nSET session_replication_role = replica;\n') \
          "$PASTA/data.sql" \
