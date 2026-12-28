@@ -1,0 +1,11 @@
+{
+  "name": "Registro de Atendimentos — CadÚnico Carnaubal",
+  "short_name": "Atendimentos",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f7fa",
+  "theme_color": "#0b4f8a",
+  "lang": "pt-BR",
+  "icons": [{ "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

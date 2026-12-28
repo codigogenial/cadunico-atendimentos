@@ -1,0 +1,209 @@
+# Segurança e LGPD — Apontamento de Atendimentos (CadÚnico / CRAS)
+
+O sistema guarda dados pessoais de famílias em situação de vulnerabilidade (nome do responsável
+familiar, NIS, código familiar, endereço, contato, observações). Este documento resume as ameaças
+consideradas, os controles implementados, o que precisa ser configurado manualmente e os riscos
+que foram aceitos por causa da restrição de custo zero.
+
+---
+
+## 1. Arquitetura em uma frase
+
+Site estático (React) no **GitHub Pages** conversando direto com o **Supabase Free**
+(Postgres + Auth + API PostgREST). Não existe servidor intermediário: **toda regra de acesso
+mora no banco (RLS + triggers + RPCs `security definer` com autorização explícita)**. A chave usada pelo navegador (anon/publishable) é pública por
+definição; qualquer pessoa pode chamá-la com `curl`. Por isso o banco foi revisado supondo
+exatamente isso.
+
+---
+
+## 2. Modelo de ameaças (resumido)
+
+| Ator | O que pode tentar | Defesa |
+|---|---|---|
+| Anônimo na internet (tem a anon key, que está no site) | Ler/gravar tabelas, chamar RPCs, criar conta, adivinhar senhas, descobrir e-mails cadastrados | `anon` sem nenhum grant em tabelas e funções; cadastro público desligado; mensagens de login/"esqueci a senha" neutras; rate limit do Supabase Auth |
+| Funcionário autenticado mal-intencionado (tem o próprio JWT) | Virar admin/coordenador, mudar o próprio CRAS, gravar em nome de outro, ler atendimentos alheios (direto, por *embed*, por RPC), alterar/apagar registros já salvos, forjar o tempo do cronômetro, usar a solicitação de correção para trocar dono/CRAS ou aprovar o próprio pedido | RLS em todas as tabelas; trigger `perfis_protege_campos`; **escrita em atendimentos só por RPC** (`salvar_atendimento` força `funcionario_id`/`cras_id` e só insere para não-admin); trigger barra UPDATE de não-admin; correções só por pedido aprovado por admin, com lista fechada de campos; cronômetro validado no servidor |
+| Coordenador | Ler outro CRAS; editar atendimentos do CRAS; aprovar correções | RLS por `cras_id = meu_cras()` em `atendimentos`, `perfis`, `solicitacoes_correcao` e no relatório; coordenador só **cria** e **solicita** correção (no próprio CRAS); revisão só admin |
+| Ex-funcionário (perfil inativado, sessão ainda válida) | Continuar acessando | `meu_papel()` retorna `null` para inativo: perde acesso no **próximo request**, mesmo com JWT válido |
+| Admin descuidado | Rebaixar/inativar o último admin e trancar o sistema | Trigger `perfis_protege_ultimo_admin` |
+| Golpista com e-mail falso de "redefinir senha" / link adulterado | Roubar o token do link, logar a vítima na conta dele | Redirect URLs exatas no Supabase; tela de nova senha mostra o e-mail da conta; demais sessões são encerradas após trocar a senha |
+| Script injetado (XSS) | Roubar sessão e exfiltrar dados | React escapa tudo (sem `dangerouslySetInnerHTML`, sem `href` dinâmico); CSP `script-src 'self'`; `connect-src` restrito à origem exata do projeto Supabase no build |
+| Planilha maliciosa (CSV) | Fórmula `=HYPERLINK(...)` no nome do RF executada no Excel do coordenador | `celulaCSV` prefixa `'` em células iniciadas por `= + - @ TAB CR` |
+| Cadeia de suprimentos (GitHub Actions / npm) | Action com tag adulterada, dependência vulnerável | Actions fixadas por SHA; permissões mínimas por job; `npm ci` com lockfile; `npm audit` no CI; Dependabot |
+
+---
+
+## 3. Controles implementados
+
+### 3.1 Banco (migrations `20261228000000_init.sql` + `20261228010000_seguranca.sql` + `20261228020000_v2.sql` + `20261228030000_v3.sql`)
+
+- **RLS ligada nas 6 tabelas** (inclui `solicitacoes_correcao`); `anon` e `public` sem nenhum privilégio em tabelas, sequências e funções (inclusive para objetos futuros, via `alter default privileges`).
+- **Funções `security definer`** (`meu_papel`, `meu_cras` e as de trigger) com `set search_path = ''` e nomes totalmente qualificados. Funções de trigger **não executáveis** via `/rest/v1/rpc` (revogadas de `authenticated`). Expostas a `authenticated` só: `hoje`, `meu_papel`, `meu_cras` (devolvem dados do próprio usuário), `relatorio_atendimentos` (`security invoker`, sujeita à RLS) e as RPCs da v2 (seção 3.1.1). A função interna `atendimento_gravar_interno` não é executável por ninguém via API.
+- **Escalada de privilégio bloqueada**: não-admin não altera `papel`, `cras_id`, `ativo`, `email`, `id` do próprio perfil; não insere perfis; não altera perfis de outros.
+- **Atendimentos**: no INSERT o trigger sobrescreve `funcionario_id = auth.uid()` e `cras_id = CRAS do perfil` (não dá para forjar); exige perfil ativo, CRAS atribuído e ativo; proíbe data futura e data absurda (`infinity`, antes de 2000). **v2: somente admin altera ou exclui** um atendimento já salvo; funcionário/coordenador pedem correção.
+- **`atendimento_tipos`** segue o atendimento pai (não dá para ler/marcar tipos de atendimento alheio).
+- **Perfil inativo**: perde leitura de atendimentos, CRAS, tipos e não edita nem o próprio nome (continua vendo só o próprio perfil, para o site mostrar "usuário inativo").
+- **`salvar_atendimento(p_id, p_dados, p_tipos)`**: grava atendimento + tipos **na mesma transação**, exige ao menos 1 tipo, recusa tipo inexistente ou inativo (exceto o que já estava vinculado). Se algo falhar, nada é gravado.
+
+#### 3.1.1 Versão 2 — escrita só por RPC, edição só admin, correções e cronômetro
+
+- **Sem escrita direta**: `insert/update/delete` em `atendimentos` e `atendimento_tipos` foram **revogados** de `authenticated` (as políticas de escrita, agora só admin, ficam como segunda barreira). `solicitacoes_correcao` é só leitura (RLS) — sem nenhuma política de escrita.
+- **RPCs `security definer`** (`salvar_atendimento`, `excluir_atendimento`, `solicitar_correcao`, `cancelar_correcao`, `revisar_correcao`): dentro delas a RLS **não** filtra, então cada uma faz a autorização explícita com `auth.uid()`/`meu_papel()`/`meu_cras()` (perfil ativo), tem `set search_path = ''` e nomes qualificados, e só elas são executáveis por `authenticated`.
+  - `salvar_atendimento`: não-admin só **insere** (`p_id` nulo); `funcionario_id`, `cras_id` e `fim_em` enviados são descartados e substituídos pelo perfil/servidor. Admin insere e altera.
+  - `excluir_atendimento`: só admin.
+  - `solicitar_correcao`: só o **dono** do atendimento ou o **coordenador do CRAS** dele; mensagem idêntica para "não existe" e "sem permissão" (não revela registros alheios); **lista fechada de campos** (`data, nis, codigo_familiar, nome_rf, endereco, referencia, contato, observacoes, acoes_realizadas, duracao_segundos`) — `funcionario_id`, `cras_id`, `inicio_em`, `fim_em` e qualquer outra chave são recusados; tipos de valor JSON conferidos; data só `AAAA-MM-DD`, não futura, não anterior a 2000; duração inteira 1..43200 s; tipos ativos (ou já vinculados); **1 pendente por atendimento** (índice único parcial + `for update`).
+  - `cancelar_correcao`: só o solicitante e só enquanto pendente.
+  - `revisar_correcao`: só admin (o solicitante não aprova o próprio pedido, a menos que seja admin — que já pode editar); `for update` + checagem de status impede **aprovação dupla**; ao aplicar, refiltra as chaves permitidas e grava pela mesma função interna do `salvar_atendimento`, na mesma transação.
+- **Visibilidade das solicitações**: solicitante vê as próprias; coordenador as do seu CRAS; admin todas. O `snapshot` (cópia do atendimento no momento do pedido) só é visível a quem já podia ver aquele atendimento naquele momento.
+- **LGPD — exclusão minimiza o histórico**: trigger `atendimentos_minimiza_historico` (antes de qualquer DELETE em `atendimentos`, inclusive limpeza pelo SQL Editor) apaga NIS, código familiar, endereço, referência, contato, observações e ações realizadas do `snapshot` e dos `dados_propostos` das solicitações ligadas. Fica só o necessário para auditar a decisão: nome do RF, data, tipos, CRAS, funcionário, tempo, motivo e resposta.
+- **Cronômetro (tempo gasto)** (regras da v2; a v3 alterou a tolerância — ver 3.1.2): para não-admin o servidor **define `fim_em = now()`** e recusa `inicio_em` no futuro (> 60 s), `inicio_em` com mais de 12 h, e `duracao_segundos` maior que `fim_em − inicio_em + 60 s` ou fora de 1..43200. O estado do cronômetro no navegador (localStorage) é tratado como entrada não confiável — o servidor é quem limita. Ver risco residual (seção 6).
+- **Último administrador ativo** não pode ser rebaixado, inativado ou excluído pela aplicação (com trava contra corrida entre dois admins). O SQL Editor do painel continua podendo corrigir qualquer situação.
+
+#### 3.1.2 Versão 3 — campos obrigatórios, cronômetro, perfil com foto (Storage)
+
+- **Campos obrigatórios** (trigger `atendimentos_antes_gravar`, valem para toda gravação feita pela aplicação, inclusive admin; o SQL Editor fica livre): no INSERT, NIS com 11 dígitos, endereço e ações realizadas não vazios; no UPDATE nenhuma gravação pode **esvaziar** esses campos nem trocar o NIS por um inválido; a edição direta do admin (`salvar_atendimento` com `p_id`) exige os três preenchidos no resultado. **Nome do RF** sem dígitos e com ≥ 3 letras; **contato** só dígitos (DDD + número, 10 ou 11) — texto livre é recusado, não descartado. As mesmas regras valem em `solicitar_correcao` (proposta que esvazie NIS/endereço/ações, nome com número ou contato inválido é recusada). Registros antigos sem esses dados continuam válidos (sem `NOT NULL`); as regras de nome/contato só se aplicam quando o campo é inserido ou alterado.
+- **Cronômetro**: o servidor continua definindo `fim_em = now()` e limitando `duracao_segundos` a 1..43200 (12 h). Tolerância de **10 min** para relógio do aparelho adiantado (`inicio_em` até `now() + 10 min`); `inicio_em` com mais de 12 h é recusado; `infinity`/`-infinity` recusados. Se a duração declarada passa do tempo decorrido desde `inicio_em`, o servidor **ajusta `inicio_em` para `fim_em − duração`** em vez de recusar. Isso **não amplia o limite**: a duração por registro continua ≤ 12 h e `inicio_em` nunca fica antes de `now() − 12 h` (provado no PGlite: início "no futuro" + 43200 s grava exatamente 12 h; 43201 s é recusado). Como o cliente já controlava `inicio_em` na v2, quem chama a API direto já podia declarar 12 h — ver risco residual.
+- **Pausas automáticas (11:30 e 17:00, Fortaleza)** e o descarte do cronômetro de outro dia são regras **do navegador** (lógica pura em `lib/cronometro.ts`, calculada por timestamps, inclusive com a aba fechada). O estado no `localStorage` é **entrada não confiável**: `desserializar` valida tipos, números finitos e não negativos e a lista fechada de motivos; o servidor é quem impõe os limites. O botão Zerar foi removido; um cronômetro que o servidor recusaria (relógio inválido, > 12 h) é reiniciado ao tentar salvar.
+- **Exclusão de atendimento**: o trigger `atendimentos_minimiza_historico` também marca as solicitações **pendentes** daquele atendimento como `rejeitada` (resposta "Atendimento excluído pelo administrador.", revisor = quem excluiu, data), além de remover os dados pessoais do snapshot/dados propostos.
+- **Perfil** (`telefone`, `usuario`, `avatar_path`): o próprio usuário (ativo) altera nome, telefone, nome de usuário e foto; `papel`, `cras_id`, `ativo`, `email`, `id`, `created_at` continuam só admin (trigger `perfis_protege_campos`, testado também com UPDATE que mistura campo permitido + proibido). Trigger `perfis_normaliza` (`security definer`, `search_path = ''`, não executável via RPC): telefone só dígitos (10/11), `usuario` minúsculo `^[a-z0-9._]{3,30}$` (sem homóglifos Unicode), **único sem diferenciar maiúsculas** (índice único em `lower(usuario)` + checagem com mensagem amigável), `avatar_path` obrigatoriamente `<id do próprio perfil>/<arquivo>` sem subpastas nem `..` (trigger + `CHECK`): não dá para apontar a foto para o arquivo de outra pessoa. A RLS de `perfis` não mudou: funcionário vê só o próprio perfil; coordenador, os do seu CRAS; admin, todos — o **telefone** dos colegas não fica visível a funcionários.
+- **Storage — bucket `avatares`**: **privado**, limite **1 MB**, `allowed_mime_types` = jpeg/png/webp (SVG/HTML recusados pelo tipo declarado). Políticas em `storage.objects`, todas `to authenticated` e restritas a `bucket_id = 'avatares'` (nada para `anon`, nada em outros buckets, inclusive para admin):
+  - **Leitura**: perfil ativo e só as fotos dos perfis que ele **já pode ver** (a subconsulta em `public.perfis` passa pela RLS de perfis): a própria; coordenador, as do seu CRAS; admin, todas. A exibição usa `createSignedUrl` (1 h).
+  - **Gravação/atualização**: somente o arquivo `<seu uid>/avatar.jpg|png|webp` (no máximo 3 arquivos por pessoa); renomear/mover para fora desse padrão é recusado. Admin grava no mesmo formato para qualquer uid.
+  - **Exclusão**: só na própria pasta; admin apaga qualquer objeto do bucket (limpeza).
+  - Inativo e anônimo: nada.
+- **Grants v3**: nenhuma função nova exposta; `perfis_normaliza` revogada de `authenticated`; `anon`/`public` sem `execute` em nenhuma função de `public`; toda função `security definer` com `search_path = ''` (verificado por varredura em `pg_proc`).
+
+Revisão de segurança da v3 (PGlite com schema `storage` simulado, migrations init + seguranca + v2 + v3 aplicada **2x**): achados e correções na seção 7.
+
+Os ataques acima foram reproduzidos (e bloqueados) num Postgres local (PGlite) com papéis
+`anon`/`authenticated` e `auth.uid()` simulados: 55 verificações na v1 e mais 39 ataques específicos da v2
+(chaves proibidas na correção, atendimento alheio, enumeração, autoaprovação, aprovação dupla, pendente
+duplicado, escrita direta, função interna, cronômetro forjado, datas absurdas, minimização após exclusão),
+além do roteiro `supabase/tests/rls_test.sql`.
+
+### 3.2 Site (web/)
+
+- Usa **somente** a anon/publishable key. A `service_role` não aparece no código nem no workflow.
+- **CSP** via `<meta>` no build: `default-src 'self'`, `script-src 'self'`, `style-src 'self'`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`; `connect-src` **e `img-src`** são reescritos no build para a **origem exata** do projeto (`https://<ref>.supabase.co`); `img-src` aceita também `data:` e `blob:` (prévia local da foto) — imagens não executam script.
+- **Foto do perfil**: o arquivo escolhido é validado (jpeg/png/webp, ≤ 5 MB, não vazio), decodificado por `createImageBitmap` e **redesenhado num canvas 256×256 JPEG** antes do envio — o reencode descarta EXIF/GPS e qualquer conteúdo que não seja pixel. Envio sempre para `<uid>/avatar.jpg` com `contentType: image/jpeg`; exibida por URL assinada (1 h, cache em memória) com `referrerPolicy="no-referrer"`; sem foto ou com erro, mostra as iniciais (texto escapado pelo React).
+- `referrer` = `no-referrer` (o token do link de e-mail não vaza por cabeçalho Referer); sem analytics, fontes ou scripts de terceiros; sem *source maps* publicados.
+- Sem `dangerouslySetInnerHTML`, `innerHTML`, `eval` ou `href` montado a partir de dados. Motivo, resposta, dados propostos e snapshot das correções são exibidos como texto (React escapa).
+- Tema claro/escuro aplicado por módulo JS (`temaInicial.ts`), sem script inline — a CSP continua `script-src 'self'` sem `'unsafe-inline'`. Valores lidos do `localStorage` (tema, cronômetro, menu recolhido) são validados (lista fechada / tipos e limites) e só afetam a própria tela.
+- Telas de admin (Correções, Administração) são escondidas na UI, mas a proteção real é o banco: um não-admin que abrir a rota não consegue ler nada além do seu escopo nem revisar.
+- Fluxo de recuperação: o fragmento `#access_token=...` é lido e removido da URL; mensagens de erro do link são traduzidas (nunca refletidas cruas). A tela de nova senha mostra o e-mail da conta e oferece "sair". Após trocar a senha, as **outras sessões da conta são encerradas** (`signOut({ scope: 'others' })`).
+- "Esqueci a senha" sempre responde a mesma mensagem (não revela se o e-mail existe).
+- CSV com proteção contra injeção de fórmula.
+
+### 3.3 GitHub
+
+- Workflow com `permissions: {}` no topo; `build` só `contents: read`; `deploy` só `pages: write` + `id-token: write`.
+- Actions fixadas por **SHA de commit**; `persist-credentials: false`; `npm ci` (lockfile) + `npm audit --audit-level=high --omit=dev` + testes antes do build.
+- Secrets usados: só `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` (ambos públicos por natureza).
+- `.github/dependabot.yml` para atualizações de npm e Actions.
+
+---
+
+## 4. Checklist de configuração (manual, uma vez)
+
+### Supabase (painel)
+
+- [ ] Rodar `20261228000000_init.sql`, **depois** `20261228010000_seguranca.sql`, depois `20261228020000_v2.sql`, depois `20261228030000_v3.sql`, depois `seed.sql` (todas idempotentes).
+- [ ] **Storage** (após a v3): conferir em *Storage → Buckets* que `avatares` está **Private**, limite 1 MB e tipos `image/jpeg, image/png, image/webp`; em *Storage → Policies* devem existir só `avatares_select/insert/update/delete` para esse bucket. **Não** marcar o bucket como público.
+- [ ] **Authentication → Sign In / Providers**: *Allow new users to sign up* **desligado**; *Anonymous sign-ins* **desligado**; *Confirm email* ligado; senha mínima **8+** (ideal 10+); *Secure email change* ligado; *Secure password change / reauthentication* ligado, se existir; *Leaked password protection* ligado, se existir no plano.
+- [ ] **Email OTP Expiration** ≤ **3600 s**.
+- [ ] **URL Configuration**: *Site URL* = `https://SEU-USUARIO.github.io/NOME-DO-REPOSITORIO/`; *Redirect URLs* = esse endereço **exato**, sem `*`/`**`. Remover `localhost` depois dos testes.
+- [ ] **Rate Limits**: manter os padrões (não aumentar).
+- [ ] **Sessions** (se existir): detecção de reuso de refresh token ligada; *inactivity timeout* opcional (ex.: 8 h).
+- [ ] **Advisors → Security Advisor**: rodar e não deixar alertas de "RLS disabled" ou "function search_path mutable".
+- [ ] **Integrations / Data API**: expor só o schema `public` (padrão). Não criar *views* sem `security_invoker = true`.
+- [ ] Nunca usar a `service_role`/secret key fora do painel. Se ela vazar: **Project Settings → API → Roll/Revoke** imediatamente.
+- [ ] 2FA na conta do Supabase; só pessoas necessárias como membros da organização.
+- [ ] Se configurar SMTP próprio (Brevo/Gmail), usar senha de app e guardá-la só no painel.
+
+### GitHub
+
+- [ ] *Settings → Actions → General → Workflow permissions*: **Read repository contents**.
+- [ ] *Environments → github-pages*: deploy só da `main`.
+- [ ] Ruleset na `main`: sem *force push* e sem exclusão.
+- [ ] Dependabot alerts + security updates; Secret scanning + Push protection.
+- [ ] 2FA na conta; *Enforce HTTPS* no Pages.
+
+### Operação
+
+- [ ] Um usuário por pessoa; nunca compartilhar login.
+- [ ] Inativar no mesmo dia quem sair da equipe (o acesso cai no próximo clique). Para encerrar também o login, em **Authentication → Users** use *Ban user* ou exclua o usuário de autenticação (só se ele não tiver atendimentos; senão apenas inative).
+- [ ] Revisar a lista de usuários e papéis a cada mês; manter **pelo menos 2 admins** ativos.
+
+---
+
+## 5. LGPD — orientações
+
+- **Bases legais**: tratamento de dados pessoais para **execução de políticas públicas** pela administração pública (art. 7º, III) e, no que houver dado sensível, **art. 11, II, "b"**; o tratamento deve servir à finalidade pública do CadÚnico/CRAS (arts. 23 a 30). Registrar o sistema no inventário de dados do município e informar o encarregado (DPO) municipal.
+- **Finalidade e minimização**: registrar somente o necessário para comprovar e organizar o atendimento. Nos campos livres (*Observações*, *Ações realizadas*) **não** escrever informações de saúde, violência, orientação sexual, religião, dados de crianças além do necessário, senhas de cartão ou números de documentos que não são pedidos.
+- **Acesso mínimo**: funcionário vê só os próprios registros; coordenador, só o seu CRAS; admin, tudo. Conceder `admin`/`coordenador` só a quem precisa.
+- **CSV exportado** (Painel) **contém dados pessoais** (nome, NIS, endereço, contato). Baixar só quando necessário, salvar em pasta com acesso restrito (nunca em computador público, pendrive sem senha, WhatsApp, e-mail pessoal ou nuvem pessoal) e **apagar depois do uso** (inclusive da pasta Downloads e da lixeira). Prefira exportar só o período e o CRAS necessários.
+- **Backups** (pg_dump/CSV do painel): mesma regra; manter só as últimas cópias necessárias, protegidas, e apagar as antigas.
+- **Retenção**: definir com a gestão/DPO por quanto tempo os atendimentos ficam no sistema (sugestão: o prazo exigido pelas normas do CadÚnico/arquivo público municipal). Depois disso, o admin exclui os registros antigos pelo SQL Editor (ex.: `delete from public.atendimentos where data < '2021-01-01';`) após gerar os relatórios agregados (sem dados pessoais) que precisarem ser guardados.
+- **Direitos do titular**: pedidos de acesso/correção de uma família são atendidos pelo CRAS; a correção de registros já salvos é feita pelo admin (diretamente ou aprovando a solicitação de correção do funcionário). Ao excluir um atendimento, os dados pessoais dele também saem do histórico de solicitações (fica só nome, data e tipos para auditoria).
+- **Motivo/resposta das correções** são texto livre: não escrever ali dados sensíveis da família; descrever só o erro ("NIS digitado errado", "registro duplicado").
+- **Computadores compartilhados**: sempre clicar em **Sair** ao terminar; não salvar a senha no navegador de máquinas de uso comum.
+
+### Incidente de segurança (vazamento, acesso indevido, perda de celular/computador logado)
+
+1. **Conter**: inativar o(s) usuário(s) envolvido(s) em *Administração* e, no Supabase, *Authentication → Users → (usuário) → Ban* / trocar a senha. Se suspeitar de vazamento de chave `service_role`/secret, gire as chaves em *Project Settings → API*. Se a conta do Supabase/GitHub foi comprometida, troque senhas e revise membros e 2FA.
+2. **Preservar evidências**: no Supabase, *Logs → Auth / API* (o plano Free guarda por pouco tempo, ~1 dia: copie/print logo). Anote horários, usuários e o que foi acessado.
+3. **Avaliar**: quais famílias/dados foram expostos, por quem, por quanto tempo.
+4. **Comunicar**: o encarregado (DPO) do município. Havendo risco ou dano relevante aos titulares, o controlador (Prefeitura) comunica a **ANPD** e os titulares em **até 3 dias úteis** (Resolução CD/ANPD nº 15/2024).
+5. **Corrigir e registrar** a causa e as medidas tomadas.
+
+---
+
+## 6. Riscos residuais aceitos (custo zero)
+
+| Risco | Por que existe | Mitigação |
+|---|---|---|
+| **anon key pública** | É o modelo do Supabase para sites estáticos | Toda a segurança está na RLS; `anon` sem grants |
+| **Sessão (JWT + refresh token) no `localStorage`** | Padrão do supabase-js sem servidor próprio; um XSS conseguiria lê-la | CSP restritiva, React sem HTML cru, sem scripts de terceiros, JWT de 1 h, "Sair" revoga a sessão |
+| **Sem cabeçalhos HTTP próprios** (GitHub Pages não permite): sem `frame-ancestors`/`X-Frame-Options`, HSTS do domínio github.io | Hospedagem gratuita estática | CSP via `<meta>`; risco de *clickjacking* baixo (ações exigem digitação) |
+| **Fixação de sessão via link de recuperação** (fluxo *implicit*) | O fluxo PKCE quebraria o "esqueci a senha" aberto em outro aparelho | Tela mostra o e-mail da conta + botão sair; Redirect URLs exatas |
+| **Retrodatar atendimento** (qualquer data desde 2000 no dia do registro) | Necessário para lançar atendimentos esquecidos | `created_at` é imutável e fica registrado; coordenador pode conferir |
+| **Tempo do cronômetro é declarado pelo navegador** | Sem servidor próprio não há relógio confiável do lado do cliente; o banco só vê `inicio_em` e `duracao_segundos` no momento de salvar | Servidor limita: fim = agora, início entre 12 h atrás e 10 min no futuro, duração 1 s..12 h. **v3**: se a duração passa do tempo decorrido, o início é recuado para `fim − duração` (tolerância a relógio adiantado) — o teto de 12 h por registro não muda, mas `inicio_em` gravado pode não ser o que o aparelho enviou. Alguém pode **declarar até 12 h** por registro chamando a API, inclusive em **registros sobrepostos** (dois de 12 h no mesmo dia = 24 h) e **atravessando o almoço/fim do expediente** (as pausas automáticas são só do navegador). Use o tempo como indicador gerencial, não como prova; para auditar, o admin pode rodar no SQL Editor a consulta de sobreposição abaixo |
+| **Fotos de perfil** (bucket privado) | Quem pode ver o perfil pode ver a foto; URL assinada vale 1 h e funciona sem login enquanto não expira (se for copiada/compartilhada) | Bucket privado, URLs curtas, foto reduzida a 256×256 sem EXIF; foto é opcional (orientar: só rosto, sem documentos/crianças) |
+| **Conteúdo do arquivo da foto não é inspecionado pelo servidor** | O Storage confere só o tipo **declarado** e o tamanho; quem usa a API direto pode enviar bytes que não são imagem (ou com EXIF) declarados como `image/jpeg` | Tipos limitados a jpeg/png/webp (nunca SVG/HTML), 1 MB, só no próprio arquivo `<uid>/avatar.*`, bucket privado; servido com `Content-Type` de imagem pelo domínio `*.supabase.co`, que não guarda a sessão do site (o token fica no `localStorage` do github.io); o site só exibe via `<img>` (sem execução) |
+| **Nome de usuário revela existência** ("já está em uso") | Necessário para escolher um nome único | Só para usuário autenticado e ativo; nome de usuário não serve para login (login é por e-mail) e não revela e-mail |
+| **Nome do RF com dígitos não-ASCII** (ex.: "１" de largura total) passa na regra "sem números" | A regra usa `[0-9]`, independente de locale | Só afeta a qualidade do cadastro (não é falha de acesso) |
+| **Spam de solicitações** (pedir, cancelar, pedir de novo) | Sem rate limit por usuário no plano Free | Só 1 pendente por atendimento; tamanhos limitados; tudo fica com autor e data |
+| **Snapshot mantém o estado antigo** | O histórico precisa mostrar o que foi pedido | Visível só a quem podia ver o atendimento; dados pessoais removidos quando o atendimento é excluído. Se o admin reatribuir um atendimento a outro funcionário/CRAS, o solicitante antigo continua vendo o snapshot dos próprios pedidos |
+| **Inativado mantém o login** até o token expirar (mas sem acesso a dados) | Supabase Auth é separado do perfil | Acesso a dados cai no próximo request; usar *Ban user* para encerrar o login |
+| **Limites do plano Free**: pausa após 7 dias sem uso, sem backup baixável automático, logs curtos (~1 dia), e-mail embutido só para testes, sem SLA | Custo zero | Uso diário evita a pausa; backup manual mensal (DEPLOY.md, Parte 4); SMTP gratuito próprio |
+| **Repositório público** | Pages grátis exige repo público | Nenhum dado, senha ou chave secreta no código |
+| **Sem trilha de auditoria completa** (quem alterou o quê) | Mantido simples | `created_at`/`updated_at`; v2: alterações de não-admin só por solicitação (fica autor, motivo, revisor, resposta e data); edições **diretas** do admin não ficam registradas além do `updated_at` — conceder `admin` a poucas pessoas; logs da API no painel |
+
+### Consulta de auditoria — tempos sobrepostos (SQL Editor)
+
+```sql
+select a.funcionario_id, a.id, b.id as sobreposto, a.inicio_em, a.fim_em, b.inicio_em as b_inicio, b.fim_em as b_fim
+  from public.atendimentos a
+  join public.atendimentos b
+    on b.funcionario_id = a.funcionario_id and b.id <> a.id and a.id < b.id
+   and tstzrange(a.inicio_em, a.fim_em) && tstzrange(b.inicio_em, b.fim_em)
+ where a.inicio_em is not null and b.inicio_em is not null
+   and a.data >= current_date - 30
+ order by a.funcionario_id, a.inicio_em;
+```
+
+(Pequenas sobreposições de segundos/minutos são normais por diferença de relógio do aparelho; olhar as grandes.)
+
+---
+
+## 7. Revisão de segurança da versão 3 (28/12/2026)
+
+Testes adversariais no PGlite (`storage.objects` simulado com RLS, papéis `anon`/`authenticated`, `auth.uid()` por claims), além dos roteiros de QA.
+
+| # | Achado | Severidade | Prova | Correção |
+|---|---|---|---|---|
+| 1 | Política de gravação do bucket aceitava **qualquer nome** dentro da pasta do usuário (`<uid>/x.html`, `<uid>/a/b/c.jpg`, milhares de arquivos) → um funcionário podia **encher a cota de 1 GB** do plano Free (DoS do Storage para todos) e guardar arquivos arbitrários | Média | `insert into storage.objects ... '<uid>/x.html'` aceito na versão original | Gravação/renomeação só em `<uid>/avatar.{jpg,png,webp}` (≤ 3 arquivos por pessoa); admin no mesmo formato |
+| 2 | Leitura do bucket liberada a **qualquer autenticado ativo** → funcionário via a foto de todos e, listando o bucket, obtinha os **ids de todos os usuários** (o perfil dos colegas não é visível a ele) | Baixa/Média (LGPD: imagem é dado pessoal) | funcionário lia 2 de 2 avatares | Leitura só das fotos dos perfis que a RLS de `perfis` já mostra (própria; coordenador: CRAS; admin: todas) |
+| 3 | Ajuste de `inicio_em` (P8) | Informativo | 43200 s com início "no futuro" grava 12 h exatas; 43201 s recusado; `±infinity` recusados | Sem mudança: limite real continua 12 h por registro; sobreposição documentada como risco residual + consulta de auditoria |
+
+Sem achados em: escalada via `usuario/telefone/avatar_path`, `avatar_path` para arquivo alheio, unicidade com maiúsculas, homóglifos no nome de usuário, perfil alheio, path traversal (`..`), outro bucket, inativo/anon no Storage, obrigatórios em trigger/`solicitar_correcao`, rejeição automática de pendentes na exclusão, grants/`search_path` das funções novas ou recriadas, CSP, `dangerouslySetInnerHTML`, leitura do `localStorage`.
